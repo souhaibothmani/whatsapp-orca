@@ -29240,7 +29240,7 @@ var require_thread_stream = __commonJS({
     "use strict";
     var { version: version2 } = require_package();
     var { EventEmitter: EventEmitter4 } = __require("events");
-    var { Worker: Worker2 } = __require("worker_threads");
+    var { Worker: Worker3 } = __require("worker_threads");
     var { join: join9 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait2();
@@ -29285,7 +29285,7 @@ var require_thread_stream = __commonJS({
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
       const toExecute = bundlerOverrides["thread-stream-worker"] || join9(__dirname, "lib", "worker.js");
-      const worker = new Worker2(toExecute, {
+      const worker = new Worker3(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
         workerData: {
@@ -75818,6 +75818,8 @@ var require_opusscript = __commonJS({
 var import_qrcode = __toESM(require_lib(), 1);
 import { randomBytes as randomBytes10 } from "node:crypto";
 import { join as join8 } from "node:path";
+import { rm as rm5 } from "node:fs/promises";
+import { Worker as Worker2 } from "node:worker_threads";
 
 // node_modules/baileys/WAProto/index.js
 var import_minimal = __toESM(require_minimal2(), 1);
@@ -187998,6 +188000,11 @@ function resample(samples, from, to) {
   }
   return out;
 }
+function isSilent(samples) {
+  let sum = 0;
+  for (const v of samples) sum += v * v;
+  return Math.sqrt(sum / Math.max(1, samples.length)) < 1e-4;
+}
 function waveform(samples) {
   const out = new Uint8Array(BARS);
   const per = Math.max(1, Math.floor(samples.length / BARS));
@@ -188083,6 +188090,9 @@ ObjC.import('Foundation')
 ObjC.import('AVFoundation')
 function run(argv) {
   const out = argv[0], stopFile = argv[1], maxSeconds = Number(argv[2])
+  // 2 = denied, 1 = restricted: recording would only give silence.
+  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType($.AVMediaTypeAudio)
+  if (allowed === 1 || allowed === 2) return 'ERROR no microphone permission'
   const settings = $.NSMutableDictionary.alloc.init
   settings.setObjectForKey($.NSNumber.numberWithUnsignedInt(1819304813), 'AVFormatIDKey')
   settings.setObjectForKey($.NSNumber.numberWithDouble(48000), 'AVSampleRateKey')
@@ -188093,7 +188103,7 @@ function run(argv) {
   const error = Ref()
   const rec = $.AVAudioRecorder.alloc.initWithURLSettingsError($.NSURL.fileURLWithPath(out), settings, error)
   if (!rec || rec.isNil()) return 'ERROR could not open the microphone'
-  rec.meteringEnabled = true
+  rec.setMeteringEnabled(true)
   if (!rec.record) return 'ERROR no microphone permission'
   const files = $.NSFileManager.defaultManager
   const started = Date.now()
@@ -188113,12 +188123,19 @@ async function record(dir, id, level, ended) {
   const stopFile = join7(dir, `${id}.stop`);
   await rm4(stopFile, { force: true });
   const child = spawn("osascript", ["-l", "JavaScript", "-e", RECORDER, wav, stopFile, "900"], { stdio: ["ignore", "pipe", "pipe"] });
+  await new Promise((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
   let out = "";
   let err = "";
+  let partial = "";
   child.stdout?.on("data", (d) => out += String(d));
   child.stderr?.on("data", (d) => {
-    const text = String(d);
-    for (const line of text.split("\n")) {
+    const text = partial + String(d);
+    const lines = text.split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) {
       const m2 = /^L (-?[\d.]+|-inf)/.exec(line.trim());
       if (m2) level(m2[1] === "-inf" ? 0 : Math.max(0, Math.min(1, (Number(m2[1]) + 50) / 50)));
       else if (line.trim()) err += line + "\n";
@@ -188697,57 +188714,96 @@ ${chat}`;
     return { ok: true };
   });
   let recording = null;
-  orca.panels.handle("voice.start", async ({ acct, chat }, { panel }) => {
-    const s = session(acct);
-    if (!isJid(chat)) bad("chat is required");
-    chat = s.store.canon(chat);
-    s.ready();
-    if (recording) {
-      const old = recording;
-      recording = null;
-      await old.rec.cancel().catch(() => void 0);
-    }
-    const recId = randomBytes10(6).toString("hex");
-    let lastLevel = 0;
-    const started = Date.now();
-    const rec = await record(
-      join8(root, "tmp"),
-      recId,
-      (level) => {
-        if (Date.now() - lastLevel < 200) return;
-        lastLevel = Date.now();
-        orca.panels.post("voice.level", { recId, level, seconds: (Date.now() - started) / 1e3 }, { panel: panel.id });
-      },
-      (error) => {
-        if (recording?.rec.id === recId) orca.panels.post("voice.ended", { recId, error }, { panel: panel.id });
+  const unsent = /* @__PURE__ */ new Map();
+  let voiceChain = Promise.resolve();
+  function inTurn(fn) {
+    const run = voiceChain.then(fn);
+    voiceChain = run.catch(() => void 0);
+    return run;
+  }
+  void rm5(join8(root, "tmp"), { recursive: true, force: true }).catch(() => void 0);
+  function encodeInThread(samples, rate) {
+    return new Promise((resolve, reject) => {
+      const w = new Worker2(new URL("./voice-worker.mjs", import.meta.url));
+      w.once("message", (m2) => {
+        void w.terminate();
+        if (m2.ok) resolve({ audio: Buffer.from(m2.audio), seconds: m2.seconds, waveform: m2.waveform });
+        else reject(new Error(m2.error || "The voice message could not be encoded"));
+      });
+      w.once("error", (e) => reject(e));
+      w.postMessage({ samples, rate });
+    });
+  }
+  orca.panels.handle(
+    "voice.start",
+    ({ acct, chat }, { panel }) => inTurn(async () => {
+      const s = session(acct);
+      if (!isJid(chat)) bad("chat is required");
+      chat = s.store.canon(chat);
+      s.ready();
+      if (recording) {
+        const old = recording;
+        recording = null;
+        await old.rec.cancel().catch(() => void 0);
+        if (old.panel !== panel.id) orca.panels.post("voice.ended", { recId: old.rec.id, error: "Another Orca panel started recording." }, { panel: old.panel });
       }
-    );
-    recording = { rec, acct: s.id, chat, panel: panel.id, started };
-    return { recId };
-  });
-  orca.panels.handle("voice.stop", async ({ recId, send, replyTo }) => {
-    const r = recording;
-    if (!r || r.rec.id !== recId) {
-      if (!send) return { msg: null };
-      bad("This recording is no longer running");
-    }
-    recording = null;
-    if (!send) {
-      await r.rec.cancel();
-      return { msg: null };
-    }
-    const wav = await r.rec.stop();
-    const { samples, rate } = parseWav(wav);
-    if (samples.length < rate * 0.5) bad("Too short to send: hold on a little longer");
-    const voice = encodeVoice(samples, rate);
-    const s = session(r.acct);
-    const msg = await s.send(
-      r.chat,
-      { audio: voice.audio, mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: voice.seconds, waveform: voice.waveform },
-      isId(replyTo) ? replyTo : void 0
-    );
-    return { msg };
-  });
+      const recId = randomBytes10(6).toString("hex");
+      let lastLevel = 0;
+      const started = Date.now();
+      const rec = await record(
+        join8(root, "tmp"),
+        recId,
+        (level) => {
+          if (Date.now() - lastLevel < 200) return;
+          lastLevel = Date.now();
+          orca.panels.post("voice.level", { recId, level, seconds: (Date.now() - started) / 1e3 }, { panel: panel.id });
+        },
+        (error) => {
+          if (recording?.rec.id === recId) orca.panels.post("voice.ended", { recId, error }, { panel: panel.id });
+        }
+      );
+      recording = { rec, acct: s.id, chat, panel: panel.id };
+      return { recId };
+    })
+  );
+  orca.panels.handle(
+    "voice.stop",
+    ({ recId, send, replyTo }, { panel }) => inTurn(async () => {
+      const r = recording;
+      const kept = unsent.get(panel.id);
+      if (!r || r.rec.id !== recId) {
+        if (send && kept?.recId === recId) {
+          const s2 = session(kept.acct);
+          const msg = await s2.send(kept.chat, { audio: kept.audio, mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: kept.seconds, waveform: kept.waveform }, isId(replyTo) ? replyTo : void 0);
+          unsent.delete(panel.id);
+          return { msg };
+        }
+        if (!send) {
+          if (kept?.recId === recId) unsent.delete(panel.id);
+          return { msg: null };
+        }
+        bad("This recording is no longer running");
+      }
+      recording = null;
+      if (!send) {
+        await r.rec.cancel();
+        return { msg: null };
+      }
+      const wav = await r.rec.stop();
+      const { samples, rate } = parseWav(wav);
+      if (samples.length < rate * 0.5) bad("Too short to send: hold on a little longer");
+      if (isSilent(samples)) bad("No sound was recorded. Allow Orca in System Settings \u2192 Privacy & Security \u2192 Microphone, then try again.");
+      const voice = await encodeInThread(samples, rate);
+      const s = session(r.acct);
+      try {
+        const msg = await s.send(r.chat, { audio: voice.audio, mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: voice.seconds, waveform: voice.waveform }, isId(replyTo) ? replyTo : void 0);
+        return { msg };
+      } catch (e) {
+        unsent.set(panel.id, { recId, acct: r.acct, chat: r.chat, ...voice });
+        throw Object.assign(new Error(`The voice message was not sent: ${e.message}. Press Send to try again.`), { code: "unavailable" });
+      }
+    })
+  );
   const sttJobs = /* @__PURE__ */ new Set();
   orca.panels.handle("stt.run", async ({ acct, chat, id }) => {
     const s = session(acct);

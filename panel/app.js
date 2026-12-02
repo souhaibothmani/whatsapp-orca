@@ -1897,6 +1897,7 @@ async function stopVoice(send) {
     return
   }
   r.sending = true
+  r.stoppedAt ??= Date.now()
   render()
   const chat = S.chat
   const replyTo = S.replyTo?.id
@@ -1909,15 +1910,22 @@ async function stopVoice(send) {
     }
     S.rec = null
   } catch (e) {
-    S.rec = null
     S.error = e.message
+    // A recording that did not go out is kept by the worker: Send tries again, the bin drops it.
+    if (/try again/i.test(e.message) && /not sent/i.test(e.message)) {
+      r.sending = false
+      r.failed = true
+      return render()
+    }
+    S.rec = null
   }
   render()
   root.querySelector('[data-k="composer"]')?.focus({ preventScroll: true })
 }
 
 function recSeconds() {
-  return S.rec ? (Date.now() - S.rec.started) / 1000 : 0
+  if (!S.rec) return 0
+  return ((S.rec.stoppedAt ?? Date.now()) - S.rec.started) / 1000
 }
 
 /** Updates the timer and the live bars in place (no full redraw four times a second). */
@@ -1939,10 +1947,10 @@ function recordBar() {
     'div',
     { class: 'rec-bar', role: 'group', 'aria-label': 'Voice message recording' },
     iconButton('trash', 'Delete recording', () => void stopVoice(false), { key: 'rec-cancel', disabled: r.sending }),
-    h('span', { class: `rec-dot${r.recId && !r.sending ? ' on' : ''}`, 'aria-hidden': 'true' }),
+    h('span', { class: `rec-dot${r.recId && !r.sending && !r.failed ? ' on' : ''}`, 'aria-hidden': 'true' }),
     h('span', { class: 'rec-time', role: 'timer' }, duration(recSeconds())),
     h('div', { class: 'rec-wave', 'aria-hidden': 'true' }, Array.from({ length: 32 }, () => h('span', { class: 'bar on', style: 'height:12%' }))),
-    r.sending ? h('span', { class: 'muted small' }, 'Sending…') : !r.recId ? h('span', { class: 'muted small' }, 'Starting the microphone…') : null,
+    r.sending ? h('span', { class: 'muted small' }, 'Sending…') : r.failed ? h('span', { class: 'error-text small' }, 'Not sent') : !r.recId ? h('span', { class: 'muted small' }, 'Starting the microphone…') : null,
     iconButton('send', 'Send voice message', () => void stopVoice(true), { cls: 'send', key: 'rec-send', disabled: !r.recId || r.sending })
   )
 }

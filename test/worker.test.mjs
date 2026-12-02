@@ -206,7 +206,7 @@ test('view once: hidden, not forwardable', () => {
 })
 
 test('voice: WAV -> Ogg Opus that decodes back, with bars and length', async () => {
-  const { parseWav, encodeVoice } = await import('../src/voice.ts')
+  const { parseWav, encodeVoice, isSilent } = await import('../src/voice.ts')
   const { OggOpusDecoder } = await import('ogg-opus-decoder')
   // 2 s of a 440 Hz tone at 48 kHz, louder in the second half.
   const rate = 48000
@@ -232,4 +232,7 @@ test('voice: WAV -> Ogg Opus that decodes back, with bars and length', async () 
   assert.equal(back.errors.length, 0)
   assert.ok(Math.abs(back.samplesDecoded - n) < 2000, `decoded ${back.samplesDecoded} of ${n}`)
   assert.throws(() => parseWav(Buffer.from('nope')))
+  // What macOS records without the microphone permission: silence, refused before sending.
+  assert.equal(isSilent(new Float32Array(48000)), true)
+  assert.equal(isSilent(wav.samples), false)
 })

@@ -55,6 +55,13 @@ function resample(samples: Float32Array, from: number, to: number): Float32Array
   return out
 }
 
+/** True when a recording holds no sound (a microphone macOS gave only silence). */
+export function isSilent(samples: Float32Array): boolean {
+  let sum = 0
+  for (const v of samples) sum += v * v
+  return Math.sqrt(sum / Math.max(1, samples.length)) < 1e-4
+}
+
 /** 64 loudness bars (0-100), as WhatsApp draws a voice message. */
 export function waveform(samples: Float32Array): Uint8Array {
   const out = new Uint8Array(BARS)
@@ -150,6 +157,9 @@ ObjC.import('Foundation')
 ObjC.import('AVFoundation')
 function run(argv) {
   const out = argv[0], stopFile = argv[1], maxSeconds = Number(argv[2])
+  // 2 = denied, 1 = restricted: recording would only give silence.
+  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType($.AVMediaTypeAudio)
+  if (allowed === 1 || allowed === 2) return 'ERROR no microphone permission'
   const settings = $.NSMutableDictionary.alloc.init
   settings.setObjectForKey($.NSNumber.numberWithUnsignedInt(1819304813), 'AVFormatIDKey')
   settings.setObjectForKey($.NSNumber.numberWithDouble(48000), 'AVSampleRateKey')
@@ -160,7 +170,7 @@ function run(argv) {
   const error = Ref()
   const rec = $.AVAudioRecorder.alloc.initWithURLSettingsError($.NSURL.fileURLWithPath(out), settings, error)
   if (!rec || rec.isNil()) return 'ERROR could not open the microphone'
-  rec.meteringEnabled = true
+  rec.setMeteringEnabled(true)
   if (!rec.record) return 'ERROR no microphone permission'
   const files = $.NSFileManager.defaultManager
   const started = Date.now()
@@ -190,12 +200,21 @@ export async function record(dir: string, id: string, level: (v: number) => void
   const stopFile = join(dir, `${id}.stop`)
   await rm(stopFile, { force: true })
   const child: ChildProcess = spawn('osascript', ['-l', 'JavaScript', '-e', RECORDER, wav, stopFile, '900'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  // A missing osascript fails here, not later.
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve)
+    child.once('error', reject)
+  })
   let out = ''
   let err = ''
+  let partial = ''
   child.stdout?.on('data', (d) => (out += String(d)))
   child.stderr?.on('data', (d) => {
-    const text = String(d)
-    for (const line of text.split('\n')) {
+    // Lines can arrive cut in two: only whole lines are read.
+    const text = partial + String(d)
+    const lines = text.split('\n')
+    partial = lines.pop() ?? ''
+    for (const line of lines) {
       const m = /^L (-?[\d.]+|-inf)/.exec(line.trim())
       if (m) level(m[1] === '-inf' ? 0 : Math.max(0, Math.min(1, (Number(m[1]) + 50) / 50)))
       else if (line.trim()) err += line + '\n'

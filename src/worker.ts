@@ -4,13 +4,15 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { AnyMessageContent, WAMessage } from 'baileys'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
+import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
 import { FORWARDABLE, isViewOnce, previewLine, userPart } from './convert.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
 import { Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
-import { encodeVoice, parseWav, record } from './voice.ts'
+import { isSilent, parseWav, record } from './voice.ts'
 import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
 import { PER_CHAT } from './store.ts'
@@ -658,61 +660,106 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   /** The one recording running, if any. */
-  let recording: { rec: Recording; acct: string; chat: string; panel: string; started: number } | null = null
-  orca.panels.handle('voice.start', async ({ acct, chat }, { panel }) => {
-    const s = session(acct)
-    if (!isJid(chat)) bad('chat is required')
-    chat = s.store.canon(chat)
-    s.ready()
-    // A new recording ends one left running (another panel, or a lost stop).
-    if (recording) {
-      const old = recording
-      recording = null
-      await old.rec.cancel().catch(() => undefined)
-    }
-    const recId = randomBytes(6).toString('hex')
-    let lastLevel = 0
-    const started = Date.now()
-    const rec = await record(
-      join(root, 'tmp'),
-      recId,
-      (level) => {
-        // At most 5 a second: Orca takes 200 events in 10 s.
-        if (Date.now() - lastLevel < 200) return
-        lastLevel = Date.now()
-        orca.panels.post('voice.level', { recId, level, seconds: (Date.now() - started) / 1000 }, { panel: panel.id })
-      },
-      (error) => {
-        if (recording?.rec.id === recId) orca.panels.post('voice.ended', { recId, error }, { panel: panel.id })
-      }
-    )
-    recording = { rec, acct: s.id, chat, panel: panel.id, started }
-    return { recId }
-  })
+  let recording: { rec: Recording; acct: string; chat: string; panel: string } | null = null
+  /** A recorded voice the send of which failed: kept for a retry, per panel. */
+  const unsent = new Map<string, { recId: string; acct: string; chat: string; audio: Buffer; seconds: number; waveform: Uint8Array }>()
+  /** Starts and stops run one after the other: two starts never leave a microphone on. */
+  let voiceChain: Promise<unknown> = Promise.resolve()
+  function inTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = voiceChain.then(fn)
+    voiceChain = run.catch(() => undefined)
+    return run
+  }
+  // Recordings of a worker that stopped mid-way are not kept.
+  void rm(join(root, 'tmp'), { recursive: true, force: true }).catch(() => undefined)
 
-  orca.panels.handle('voice.stop', async ({ recId, send, replyTo }) => {
-    const r = recording
-    if (!r || r.rec.id !== recId) {
-      if (!send) return { msg: null }
-      bad('This recording is no longer running')
-    }
-    recording = null
-    if (!send) {
-      await r.rec.cancel()
-      return { msg: null }
-    }
-    const wav = await r.rec.stop()
-    const { samples, rate } = parseWav(wav)
-    if (samples.length < rate * 0.5) bad('Too short to send: hold on a little longer')
-    const voice = encodeVoice(samples, rate)
-    const s = session(r.acct)
-    const msg = await s.send(
-      r.chat,
-      { audio: voice.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: voice.seconds, waveform: voice.waveform } as AnyMessageContent,
-      isId(replyTo) ? replyTo : undefined
-    )
-    return { msg }
-  })
+  function encodeInThread(samples: Float32Array, rate: number): Promise<{ audio: Buffer; seconds: number; waveform: Uint8Array }> {
+    return new Promise((resolve, reject) => {
+      const w = new Worker(new URL('./voice-worker.mjs', import.meta.url))
+      w.once('message', (m: { ok: boolean; audio?: Uint8Array; seconds?: number; waveform?: Uint8Array; error?: string }) => {
+        void w.terminate()
+        if (m.ok) resolve({ audio: Buffer.from(m.audio!), seconds: m.seconds!, waveform: m.waveform! })
+        else reject(new Error(m.error || 'The voice message could not be encoded'))
+      })
+      w.once('error', (e) => reject(e))
+      w.postMessage({ samples, rate })
+    })
+  }
+
+  orca.panels.handle('voice.start', ({ acct, chat }, { panel }) =>
+    inTurn(async () => {
+      const s = session(acct)
+      if (!isJid(chat)) bad('chat is required')
+      chat = s.store.canon(chat)
+      s.ready()
+      // A new recording ends one left running (another panel, or a lost stop), and says so there.
+      if (recording) {
+        const old = recording
+        recording = null
+        await old.rec.cancel().catch(() => undefined)
+        if (old.panel !== panel.id) orca.panels.post('voice.ended', { recId: old.rec.id, error: 'Another Orca panel started recording.' }, { panel: old.panel })
+      }
+      const recId = randomBytes(6).toString('hex')
+      let lastLevel = 0
+      const started = Date.now()
+      const rec = await record(
+        join(root, 'tmp'),
+        recId,
+        (level) => {
+          // At most 5 a second: Orca takes 200 events in 10 s.
+          if (Date.now() - lastLevel < 200) return
+          lastLevel = Date.now()
+          orca.panels.post('voice.level', { recId, level, seconds: (Date.now() - started) / 1000 }, { panel: panel.id })
+        },
+        (error) => {
+          if (recording?.rec.id === recId) orca.panels.post('voice.ended', { recId, error }, { panel: panel.id })
+        }
+      )
+      recording = { rec, acct: s.id, chat, panel: panel.id }
+      return { recId }
+    })
+  )
+
+  orca.panels.handle('voice.stop', ({ recId, send, replyTo }, { panel }) =>
+    inTurn(async () => {
+      const r = recording
+      const kept = unsent.get(panel.id)
+      if (!r || r.rec.id !== recId) {
+        // A retry of a voice whose send failed.
+        if (send && kept?.recId === recId) {
+          const s = session(kept.acct)
+          const msg = await s.send(kept.chat, { audio: kept.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: kept.seconds, waveform: kept.waveform } as AnyMessageContent, isId(replyTo) ? replyTo : undefined)
+          unsent.delete(panel.id)
+          return { msg }
+        }
+        if (!send) {
+          if (kept?.recId === recId) unsent.delete(panel.id)
+          return { msg: null }
+        }
+        bad('This recording is no longer running')
+      }
+      recording = null
+      if (!send) {
+        await r.rec.cancel()
+        return { msg: null }
+      }
+      const wav = await r.rec.stop()
+      const { samples, rate } = parseWav(wav)
+      if (samples.length < rate * 0.5) bad('Too short to send: hold on a little longer')
+      // macOS gives silence, not an error, when Orca may not use the microphone.
+      if (isSilent(samples)) bad('No sound was recorded. Allow Orca in System Settings → Privacy & Security → Microphone, then try again.')
+      const voice = await encodeInThread(samples, rate)
+      const s = session(r.acct)
+      try {
+        const msg = await s.send(r.chat, { audio: voice.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: voice.seconds, waveform: voice.waveform } as AnyMessageContent, isId(replyTo) ? replyTo : undefined)
+        return { msg }
+      } catch (e) {
+        // Not lost: the panel can send it again (its Send retries this recording).
+        unsent.set(panel.id, { recId, acct: r.acct, chat: r.chat, ...voice })
+        throw Object.assign(new Error(`The voice message was not sent: ${(e as Error).message}. Press Send to try again.`), { code: 'unavailable' })
+      }
+    })
+  )
 
   const sttJobs = new Set<string>()
   orca.panels.handle('stt.run', async ({ acct, chat, id }) => {

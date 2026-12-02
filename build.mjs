@@ -45,7 +45,7 @@ const noSharp = {
 }
 
 const result = await build({
-  entryPoints: { worker: 'src/worker.ts', 'stt-worker': 'src/stt-worker.ts' },
+  entryPoints: { worker: 'src/worker.ts', 'stt-worker': 'src/stt-worker.ts', 'voice-worker': 'src/voice-worker.ts' },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
   bundle: true,
