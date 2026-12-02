@@ -429,7 +429,8 @@ let avatarTimer = null
 function wantAvatars(ids) {
   for (const id of ids) {
     const k = `${S.nav.acct}/${id}`
-    if (!S.avatars.has(k)) avatarQueue.add(id)
+    const had = S.avatars.get(k)
+    if (!S.avatars.has(k) || (had?.failedAt && Date.now() - had.failedAt > 5 * 60_000)) avatarQueue.add(id)
   }
   clearTimeout(avatarTimer)
   avatarTimer = setTimeout(async () => {
@@ -445,8 +446,8 @@ function wantAvatars(ids) {
       for (const [id, data] of Object.entries(got)) S.avatars.set(`${acct}/${id}`, data)
       render()
     } catch {
-      // Not asked again on every redraw: a failed picture waits for the next chat list load.
-      for (const id of ids) S.avatars.set(`${acct}/${id}`, null)
+      // Not asked again on every redraw: a failed picture is asked again after 5 minutes.
+      for (const id of ids) S.avatars.set(`${acct}/${id}`, { failedAt: Date.now() })
     }
     if (avatarQueue.size) wantAvatars([])
   }, 150)
@@ -691,15 +692,19 @@ async function loadOlder() {
 /** Marks the open chat read; a busy chat sends it at most once every 3 s. */
 let readTimer = null
 let readAt = 0
+/** The chats to mark read when the timer fires, as they were when marked (not the chat open then). */
+const toRead = new Map()
 function markRead() {
   const row = chatRow(S.chat?.id)
   if (!S.chat || document.visibilityState !== 'visible') return
   if (row) row.unread = 0
+  toRead.set(`${S.nav.acct}\n${S.chat.id}`, { acct: S.nav.acct, chat: S.chat.id })
   if (readTimer) return
   const run = () => {
     readTimer = null
     readAt = Date.now()
-    if (S.chat && S.nav.screen === 'chat') void request('chat.read', { acct: S.nav.acct, chat: S.chat.id }).catch(() => undefined)
+    for (const r of toRead.values()) void request('chat.read', r).catch(() => undefined)
+    toRead.clear()
   }
   const since = Date.now() - readAt
   if (since >= 3000) run()
