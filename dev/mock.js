@@ -144,6 +144,8 @@ const handlers = {
     return { text: null }
   },
   'group.info': () => ({ subject: 'Acme team', desc: 'Deploys and *coffee*.', owner: ROBIN, created: now - 86400 * 30, announce: false, participants: [{ id: ME, admin: true }, { id: ROBIN, admin: true }, { id: SOFIA, admin: false }, { id: PAT, admin: false }], names }),
+  // As the worker: the emoji of my own messages and reactions kept here.
+  'emoji.seed': () => ({ counts: { '🙏': 3, '😂': 1 }, messages: 4 }),
   'avatars.get': ({ ids }) => Object.fromEntries(ids.map((i) => [i, null])),
   'search.run': ({ query }) => {
     const hits = []
@@ -171,6 +173,11 @@ window.orca = {
       return structuredClone(fn(input ?? {}))
     },
     on: (event, fn) => ((listeners[event] ??= []).push(fn), { dispose() {} })
+  },
+  // The plugin's storage, kept for the tab like Orca keeps it across panel reloads.
+  storage: {
+    get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),
+    set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v))
   },
   shell: { openExternal: async (url) => (window.__opened.push(url), { opened: true }) },
   files: { saveAs: async (o) => (window.__saved.push({ name: o.suggestedName, size: o.data.byteLength }), { status: 'saved' }) }

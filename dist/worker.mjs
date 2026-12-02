@@ -189099,6 +189099,22 @@ ${chat}`;
     for (const k2 of Object.keys(out)) if (bytes(out) > ANSWER_BYTES) out[k2] = null;
     return out;
   });
+  orca.panels.handle("emoji.seed", async ({ acct }) => {
+    const s = session(acct);
+    const counts = {};
+    let messages = 0;
+    const seg = new Intl.Segmenter();
+    for await (const [, list] of s.store.allMessages()) {
+      for (const m2 of list) {
+        for (const r of m2.reactions ?? []) if (r.key?.fromMe && r.text) counts[r.text] = (counts[r.text] ?? 0) + 1;
+        if (!m2.key.fromMe) continue;
+        messages++;
+        const text = s.msg("", m2).text;
+        for (const { segment } of seg.segment(text)) if (new RegExp("\\p{Extended_Pictographic}", "u").test(segment)) counts[segment] = (counts[segment] ?? 0) + 1;
+      }
+    }
+    return { counts, messages };
+  });
   const searchGen = /* @__PURE__ */ new Map();
   orca.panels.handle("search.run", async ({ acct, query }, { signal }) => {
     const s = session(acct);

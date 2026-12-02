@@ -76,3 +76,15 @@ test('lists', () => {
   const people = [{ id: '1@s.whatsapp.net' }, { id: '2@s.whatsapp.net' }, { id: 'me@s.whatsapp.net' }]
   assert.deepEqual(mentionMatches(people, { '1@s.whatsapp.net': 'Robin', '2@s.whatsapp.net': 'Sofia' }, 'ro', 'me@s.whatsapp.net').map((p) => p.name), ['Robin'])
 })
+
+test('emoji you use most', async () => {
+  const { countEmoji, addUsage, topEmoji, emojiName } = await import('../panel/logic.js')
+  assert.deepEqual(countEmoji('ok 🙏🙏 grazie ❤️ 👍🏽'), { '🙏': 2, '❤️': 1, '👍🏽': 1 })
+  let u = addUsage({}, { '🙏': 2, '😂': 2 }, 1)
+  u = addUsage(u, { '😂': 0, '🔥': 1 }, 2)
+  u = addUsage(u, { '😂': 0 }, 3)
+  assert.deepEqual(topEmoji(u, 5), ['🙏', '😂', '🔥'])
+  // A tie: the latest used first.
+  assert.deepEqual(topEmoji(addUsage(u, { '😂': 0, '🙏': 0, '🔥': 1 }, 9), 2), ['🔥', '🙏'])
+  assert.equal(emojiName('👍🏽'), '+1')
+})

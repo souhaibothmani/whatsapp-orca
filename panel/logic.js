@@ -263,4 +263,46 @@ export function searchEmoji(query, limit = 64) {
   return out
 }
 
+// ---------- the emoji you use most ----------
+
+let NAMES = null
+/** An emoji's name, for the picker's tip (skin tones read as their emoji). */
+export function emojiName(char) {
+  if (!NAMES) {
+    NAMES = new Map()
+    for (const [n, c] of Object.entries(EMOJI_DATA)) {
+      if (!NAMES.has(c)) NAMES.set(c, n)
+      if (!NAMES.has(c.replace(/\uFE0F/g, ''))) NAMES.set(c.replace(/\uFE0F/g, ''), n)
+    }
+  }
+  const plain = String(char).replace(/\uFE0F/g, '')
+  return NAMES.get(char) ?? NAMES.get(plain) ?? NAMES.get(plain.replace(/[\u{1F3FB}-\u{1F3FF}]/gu, '')) ?? null
+}
+
+/** How many times each emoji (as typed, skin tone included) is in a text. */
+export function countEmoji(text) {
+  const out = {}
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return out
+  for (const { segment } of new Intl.Segmenter().segment(String(text ?? ''))) {
+    if (/\p{Extended_Pictographic}/u.test(segment)) out[segment] = (out[segment] ?? 0) + 1
+  }
+  return out
+}
+
+/** Counts added to a usage record ({ emoji: { n, at } }). */
+export function addUsage(usage, counts, at = Date.now()) {
+  const next = { ...(usage ?? {}) }
+  for (const [k, c] of Object.entries(counts ?? {})) if (c > 0) next[k] = { n: (next[k]?.n ?? 0) + c, at }
+  return next
+}
+
+/** The most used emoji, most first (the latest used wins a tie). */
+export function topEmoji(usage, n = 5) {
+  return Object.entries(usage ?? {})
+    .filter(([, v]) => v && v.n > 0)
+    .sort((a, b) => b[1].n - a[1].n || b[1].at - a[1].at)
+    .slice(0, n)
+    .map(([k]) => k)
+}
+
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']

@@ -121,6 +121,13 @@ await page.waitForSelector('.toast >> text=Forwarded to 2 chats')
 const fwd = (await calls('message.forward')).at(-1)
 if (fwd?.id !== 'g9' || fwd.to.length !== 2) fail('forward: ' + JSON.stringify(fwd))
 
+// Emoji picker: the most used head it, under "Frequently used" (🙏 from the first-run analysis).
+await page.click('[aria-label="Emoji"]')
+await page.waitForSelector('.emoji-section >> text=Frequently used')
+const firstFav = await page.locator('.emoji-pop .emoji-grid .emoji').first().textContent()
+if (firstFav !== '🙏') fail('most used emoji not first: ' + firstFav)
+await page.keyboard.press('Escape')
+
 // Mention: "@Ro" offers Robin; Enter picks; the sent text carries the number and the jid.
 await page.click(compose)
 await page.keyboard.type('Thanks @Ro')

@@ -22,7 +22,11 @@ import {
   safeUrl,
   searchEmoji,
   startsGroup,
-  userPart
+  userPart,
+  addUsage,
+  countEmoji,
+  emojiName,
+  topEmoji
 } from './logic.js'
 
 /** Kinds that can be forwarded (as the worker's list). */
@@ -200,6 +204,8 @@ const S = {
   newChat: null,
   forward: null,
   toast: null,
+  /** Emoji used, { emoji: { n, at } }: the most used five head the picker. */
+  emojiUsage: {},
   /** The box has text (the send button shows instead of the microphone). */
   typed: false,
   /** A voice recording: { recId, started, levels, error, sending }. */
@@ -1376,6 +1382,7 @@ async function react(m, emoji) {
   // Shown at once; the worker's update confirms it.
   const others = m.reactions.map((r) => (r.mine ? { ...r, count: r.count - 1, mine: false, from: r.from.filter((j) => j !== S.me) } : r)).filter((r) => r.count > 0)
   if (emoji) {
+    useEmoji({ [emoji]: 1 })
     const same = others.find((r) => r.emoji === emoji)
     if (same) Object.assign(same, { count: same.count + 1, mine: true, from: [...same.from, S.me] })
     else others.push({ emoji, count: 1, mine: true, from: [S.me] })
@@ -1389,8 +1396,59 @@ async function react(m, emoji) {
   }
 }
 
+// ---------- the emoji you use most ----------
+
+const EMOJI_KEY = 'emoji.usage'
+
+async function loadEmojiUsage() {
+  try {
+    const saved = await orca.storage.get(EMOJI_KEY)
+    if (saved && typeof saved === 'object' && saved.usage) S.emojiUsage = saved.usage
+    return saved && typeof saved === 'object' ? saved : { usage: {}, seeded: [] }
+  } catch {
+    return { usage: {}, seeded: [] }
+  }
+}
+
+/** Usage writes go one after the other, each added to what is stored then (another panel too). */
+let emojiWrites = Promise.resolve()
+function useEmoji(counts, seededAcct = null) {
+  if (!Object.keys(counts).length && !seededAcct) return
+  S.emojiUsage = addUsage(S.emojiUsage, counts)
+  emojiWrites = emojiWrites
+    .then(async () => {
+      const stored = await orca.storage.get(EMOJI_KEY).catch(() => null)
+      const base = stored && typeof stored === 'object' ? stored : { usage: {}, seeded: [] }
+      const next = { usage: addUsage(base.usage, counts), seeded: seededAcct ? [...new Set([...(base.seeded ?? []), seededAcct])] : (base.seeded ?? []) }
+      S.emojiUsage = next.usage
+      await orca.storage.set(EMOJI_KEY, next)
+    })
+    .catch(() => undefined)
+}
+
+/** First time per account: the emoji of your messages and reactions kept here. */
+let seeding = false
+async function seedEmojiUsage() {
+  if (seeding || !S.accounts?.length) return
+  seeding = true
+  try {
+    const saved = await loadEmojiUsage()
+    for (const a of S.accounts) {
+      if ((saved.seeded ?? []).includes(a.id)) continue
+      const answer = await request('emoji.seed', { acct: a.id }, LONG).catch(() => null)
+      // Nothing of yours here yet (the phone still syncing): asked again next time.
+      if (answer && answer.messages > 0) useEmoji(answer.counts, a.id)
+    }
+  } finally {
+    seeding = false
+    render()
+  }
+}
+
 function emojiPicker(pick) {
   const list = searchEmoji(S.emojiQuery, 64)
+  const favs = S.emojiQuery.trim() ? [] : topEmoji(S.emojiUsage, 5)
+  const button = (x) => h('button', { class: 'emoji', 'aria-label': x.name, tip: `:${x.name}:`, onclick: () => pick(x.char) }, x.char)
   return h(
     'div',
     { class: 'popover emoji-pop', onclick: (e) => e.stopPropagation() },
@@ -1412,7 +1470,14 @@ function emojiPicker(pick) {
     h(
       'div',
       { class: 'emoji-grid' },
-      list.map((x) => h('button', { class: 'emoji', 'aria-label': x.name, tip: `:${x.name}:`, onclick: () => pick(x.char) }, x.char)),
+      favs.length
+        ? [
+            h('div', { class: 'emoji-section' }, 'Frequently used'),
+            favs.map((char) => button({ char, name: emojiName(char) ?? char })),
+            h('div', { class: 'emoji-section' }, 'All'),
+            list.filter((x) => !favs.includes(x.char)).map(button)
+          ]
+        : list.map(button),
       list.length ? null : h('span', { class: 'muted' }, 'No emoji.')
     )
   )
@@ -1885,6 +1950,7 @@ async function send() {
       }
     } else {
       const sent = await request('message.send', { acct: S.nav.acct, chat: chat.id, text, ...(replyTo ? { replyTo } : {}), ...(mentions.length ? { mentions } : {}) }, LONG)
+      useEmoji(countEmoji(text))
       chat.messages = merge(chat.messages, [sent])
     }
     box.value = ''
@@ -2393,6 +2459,12 @@ orca.plugin.on('stt.done', ({ acct, chat, id, text, error }) => finishStt(acct, 
 // ---------- start ----------
 
 render()
+void loadEmojiUsage().then(() => render())
+try {
+  // Emoji counts changed in another panel.
+  orca.storage?.onDidChange?.(({ key }) => key === EMOJI_KEY && void loadEmojiUsage().then(() => render()))
+} catch {}
 void loadAccounts().then(() => {
+  void seedEmojiUsage()
   if (S.nav.screen === 'chat' && S.nav.chat && S.accounts?.some((a) => a.id === S.nav.acct)) openChat(S.nav.chat)
 })

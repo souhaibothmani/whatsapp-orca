@@ -27,6 +27,9 @@ here. The phone stays the main device.
      **Transcribe** turns one into text, on this computer: no audio leaves it (see below).
    - **Documents**: a card with name, size and the first page when WhatsApp gives one. Save opens
      Orca's save dialog; text files (txt, csv, json…) and pictures also preview in the panel.
+   - The emoji picker (composer and reactions) starts with **Frequently used**: your five most
+     used emoji. The first time it reads your messages and reactions kept here; then every reaction
+     and every message you send counts.
    - Hover a message to react, reply, **forward** (to up to 5 chats, marked "Forwarded" as in
      WhatsApp), copy, edit or delete your own (for everyone), or save its file.
      Forwarding reuses WhatsApp's copy of a file: a very old photo or document whose copy WhatsApp

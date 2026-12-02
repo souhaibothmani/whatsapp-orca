@@ -948,6 +948,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     return out
   })
 
+  orca.panels.handle('emoji.seed', async ({ acct }) => {
+    const s = session(acct)
+    const counts: Record<string, number> = {}
+    let messages = 0
+    const seg = new Intl.Segmenter()
+    for await (const [, list] of s.store.allMessages()) {
+      for (const m of list) {
+        // My own reactions, on anyone's message.
+        for (const r of m.reactions ?? []) if (r.key?.fromMe && r.text) counts[r.text] = (counts[r.text] ?? 0) + 1
+        if (!m.key.fromMe) continue
+        messages++
+        const text = s.msg('', m).text
+        for (const { segment } of seg.segment(text)) if (/\p{Extended_Pictographic}/u.test(segment)) counts[segment] = (counts[segment] ?? 0) + 1
+      }
+    }
+    return { counts, messages }
+  })
+
   /** Rises on every search of an account: an older scan stops (a panel's cancel may not reach here). */
   const searchGen = new Map<string, number>()
   orca.panels.handle('search.run', async ({ acct, query }, { signal }) => {
