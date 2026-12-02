@@ -187090,6 +187090,7 @@ function createNotifier(orca, sender, iconUrl, options = {}) {
   let alerter = "alerter" in options ? Promise.resolve(options.alerter ?? null) : null;
   const waiting = [];
   let pending = null;
+  let disposed = false;
   const findAlerter = () => alerter ??= (async () => {
     if (process.platform !== "darwin") return null;
     const fs5 = await import("node:fs");
@@ -187161,7 +187162,7 @@ function createNotifier(orca, sender, iconUrl, options = {}) {
         void open2(note.target);
         return;
       }
-      if (entry.replaced) return;
+      if (entry.replaced || disposed) return;
       if (failed || code !== 0 && code !== null || !out.trim() && Date.now() - started < FAILED_FAST_MS) {
         orca.log(`alerter showed nothing (exit ${code}); using Orca's notification`);
         void fallback(note);
@@ -187187,7 +187188,11 @@ function createNotifier(orca, sender, iconUrl, options = {}) {
       return p && Date.now() - p.at < PENDING_MS ? p.target : null;
     },
     dispose() {
-      for (const w of waiting.splice(0)) w.kill();
+      disposed = true;
+      for (const w of waiting.splice(0)) {
+        w.replaced = true;
+        w.kill();
+      }
     }
   };
 }

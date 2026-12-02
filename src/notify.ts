@@ -100,6 +100,8 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
   /** Alerters waiting for a click; `replaced` ones ended because a newer one of their group came. */
   const waiting: { group: string | null; replaced: boolean; kill(): void }[] = []
   let pending: { target: Target; at: number } | null = null
+  /** After dispose, nothing more is shown (an alerter ended by it is not a failure). */
+  let disposed = false
 
   const findAlerter = () =>
     (alerter ??= (async () => {
@@ -182,7 +184,7 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
         void open(note.target)
         return
       }
-      if (entry.replaced) return
+      if (entry.replaced || disposed) return
       // Nothing shown (an old alerter, a bad flag, no permission): Orca's notification instead.
       if (failed || (code !== 0 && code !== null) || (!out.trim() && Date.now() - started < FAILED_FAST_MS)) {
         orca.log(`alerter showed nothing (exit ${code}); using Orca's notification`)
@@ -210,7 +212,11 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
       return p && Date.now() - p.at < PENDING_MS ? p.target : null
     },
     dispose() {
-      for (const w of waiting.splice(0)) w.kill()
+      disposed = true
+      for (const w of waiting.splice(0)) {
+        w.replaced = true
+        w.kill()
+      }
     }
   }
 }
