@@ -22,17 +22,19 @@ here. The phone stays the main device.
      admins first. Type `@` to mention a member (they are notified).
    - **Photos and stickers** load by themselves (up to 4 MB); a click opens a photo over the panel.
      **Videos** and **GIFs** play in the chat.
-   - **Voice messages** play (speed 1×, 1.5×, 2×). **Transcribe** turns one into text, on this
-     computer: no audio leaves it (see below).
+   - **Voice messages** play in a player like WhatsApp's: the voice's own sound bars (click one to
+     jump there), time, speed 1×, 1.5×, 2× (kept between starts); one voice plays at a time.
+     **Transcribe** turns one into text, on this computer: no audio leaves it (see below).
    - **Documents**: a card with name, size and the first page when WhatsApp gives one. Save opens
      Orca's save dialog; text files (txt, csv, json…) and pictures also preview in the panel.
-   - Hover a message to react, reply, copy, edit or delete your own (for everyone), or save its file.
+   - Hover a message to react, reply, **forward** (to up to 5 chats, marked "Forwarded" as in
+     WhatsApp), copy, edit or delete your own (for everyone), or save its file.
      Arrow Up in the empty box edits your last message (within 15 minutes).
    - **Send**: Enter sends, Shift+Enter adds a line. The paperclip (or paste, or drop) attaches up to
      10 files of any type, up to 64 MB each; photos and MP4 videos go as photos and videos unless
      you tick "As file". The text goes with the first file.
-4. **Search**: Cmd+F (Ctrl+F) or the magnifier searches the messages kept here: text, captions, file
-   names and transcripts. A result opens its chat at the message. The panel takes the keyboard when
+4. **Search**: Cmd+F (Ctrl+F) or the magnifier searches chats by name or number, and the messages
+   kept here: text, captions, file names and transcripts. A result opens its chat at the message. The panel takes the keyboard when
    the pointer rests on it, so Cmd+F works without a click first (never into the message box).
 5. **Notifications**: a desktop notification for each new message (at most three in ten seconds),
    except muted chats and the chat open in a visible panel, which counts as read. The panel stays
@@ -65,6 +67,10 @@ Unlinking an account (switcher → bin) removes the device from the phone and de
 When the account is not connected at that moment, the files go but the phone still lists the
 device: remove it there too (Settings → Linked devices).
 Removing the plugin in Orca does not delete the folder above: delete it by hand if you want.
+
+Nothing starts from zero: when Orca starts, the chat list and the messages come from these files at
+once, and the connection only fetches what is new since the last time. Only the first link waits
+for the phone's history.
 
 Older messages: the phone sends its recent history when you link. "Load older messages" asks the
 phone for more, 50 at a time; they arrive a moment later.
@@ -111,6 +117,9 @@ python3 -m http.server 8767 --bind 127.0.0.1 --directory .
 CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/   # the real panel, headless
 XDG_DATA_HOME=/tmp/wa node dev/smoke.mjs                   # the built worker gets a real QR (never links)
 ```
+
+Run the smoke check also from a copy of `dist/` and `dev/` in a folder with no `node_modules`
+above it: that is how Orca runs the plugin, and a library left out of the bundle only fails there.
 
 All names and numbers in `dev/` and `test/` are invented.
 

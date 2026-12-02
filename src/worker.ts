@@ -512,6 +512,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
+  orca.panels.handle('message.forward', async ({ acct, chat, id, to }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id) || !Array.isArray(to)) bad('chat, id and to are required')
+    chat = s.store.canon(chat)
+    const targets = [...new Set(to.filter(isJid).map((j) => s.store.canon(j)))]
+    if (!targets.length || targets.length > 5) bad('Forward to 1-5 chats')
+    const m = await s.keyOf(chat, id)
+    if (!m.message) bad('This message cannot be forwarded')
+    let sent = 0
+    for (const t of targets) {
+      await s.send(t, { forward: m })
+      sent++
+    }
+    return { sent }
+  })
+
   orca.panels.handle('message.delete', async ({ acct, chat, id }) => {
     const s = session(acct)
     if (!isJid(chat) || !isId(id)) bad('chat and id are required')

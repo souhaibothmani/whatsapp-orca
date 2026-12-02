@@ -61,6 +61,8 @@ const ICONS = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
   text: '<path d="M17 6.1H3"/><path d="M21 12.1H3"/><path d="M15.1 18H3"/>',
   pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
@@ -162,7 +164,9 @@ const S = {
   avatars: new Map(),
   highlight: null,
   scroll: null,
-  newChat: null
+  newChat: null,
+  forward: null,
+  toast: null
 }
 
 function saveNav() {
@@ -904,7 +908,9 @@ function fetchMedia(m, { queued = false } = {}) {
 function trimMedia(keep) {
   for (const [k, v] of [...S.media.entries()].sort((a, b) => a[1].used - b[1].used)) {
     if (mediaBytes <= MEDIA_KEEP) break
-    if (k === keep || v.state !== 'ready') continue
+    if (k === keep || v.state !== 'ready' || (players.get(k) && !players.get(k).audio.paused)) continue
+    players.get(k)?.audio.pause()
+    players.delete(k)
     URL.revokeObjectURL(v.url)
     mediaBytes -= v.size
     S.media.delete(k)
@@ -973,57 +979,165 @@ let speed = (() => {
   }
 })()
 
+/**
+ * Players live outside the page (the page is redrawn): one Audio per message, by media key. The
+ * drawn player reads its state and is updated in place while it plays.
+ */
+const players = new Map()
+const BARS = 40
+
+/** 40 bar heights (0-1): WhatsApp's own for a voice message, else a steady pattern from the id. */
+function bars(m) {
+  const out = []
+  const w = m.media?.waveform
+  if (w) {
+    const raw = atob(w)
+    for (let i = 0; i < BARS; i++) out.push(Math.max(0.12, (raw.charCodeAt(Math.floor((i * raw.length) / BARS)) || 0) / 100))
+    return out
+  }
+  let h = 7
+  for (const c of m.id) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  for (let i = 0; i < BARS; i++) {
+    h = (h * 1103515245 + 12345) >>> 0
+    out.push(0.2 + ((h >>> 16) % 70) / 100)
+  }
+  return out
+}
+
+function playerOf(m) {
+  const k = mediaKey(m.id)
+  let p = players.get(k)
+  if (p) return p
+  const e = mediaOf(m)
+  if (e?.state !== 'ready') return null
+  const a = new Audio(e.url)
+  a.preload = 'auto'
+  a.playbackRate = speed
+  p = { audio: a, key: k, id: m.id }
+  a.addEventListener('timeupdate', () => paintPlayer(p))
+  a.addEventListener('play', () => paintPlayer(p))
+  a.addEventListener('pause', () => paintPlayer(p))
+  a.addEventListener('loadedmetadata', () => paintPlayer(p))
+  a.addEventListener('ended', () => {
+    a.currentTime = 0
+    paintPlayer(p)
+  })
+  players.set(k, p)
+  return p
+}
+
+/** Updates one drawn player without redrawing the page. */
+function paintPlayer(p) {
+  const el = root.querySelector(`[data-player="${CSS.escape(p.id)}"]`)
+  if (!el) return
+  const a = p.audio
+  const total = Number.isFinite(a.duration) ? a.duration : Number(el.dataset.seconds) || 0
+  const frac = total ? Math.min(1, a.currentTime / total) : 0
+  const lit = Math.round(frac * BARS)
+  el.querySelectorAll('.bar').forEach((b, i) => b.classList.toggle('on', i < lit))
+  el.style.setProperty('--p', String(frac))
+  el.querySelector('.player-time').textContent = a.currentTime > 0 && !a.ended ? duration(a.currentTime) : duration(total)
+  const btn = el.querySelector('.player-play')
+  btn.replaceChildren(icon(a.paused ? 'play' : 'pause'))
+  btn.setAttribute('aria-label', a.paused ? 'Play' : 'Pause')
+}
+
+async function togglePlay(m) {
+  let p = playerOf(m)
+  if (!p) {
+    try {
+      await fetchMedia(m)
+    } catch (e) {
+      return fail(e)
+    }
+    p = playerOf(m)
+    if (!p) return
+  }
+  if (p.audio.paused) {
+    // One voice at a time, as in WhatsApp.
+    for (const other of players.values()) if (other !== p) other.audio.pause()
+    p.audio.playbackRate = speed
+    await p.audio.play().catch((e) => {
+      p.audio.pause()
+      paintPlayer(p)
+      fail(new Error(`This audio does not play here: ${e.message}`))
+    })
+  } else p.audio.pause()
+}
+
+function seek(m, ev) {
+  const p = playerOf(m)
+  if (!p || !Number.isFinite(p.audio.duration)) return void togglePlay(m)
+  const r = ev.currentTarget.getBoundingClientRect()
+  p.audio.currentTime = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * p.audio.duration
+  if (p.audio.paused) void togglePlay(m)
+}
+
 function audio(m) {
   const e = mediaOf(m)
   const st = S.stt.get(mediaKey(m.id))
   const voice = m.kind === 'voice'
   const canText = /ogg|opus/.test(m.media?.mime ?? '')
-  const player =
-    e?.state === 'ready'
-      ? h('audio', {
-          class: 'audio',
-          key: `a-${m.id}`,
-          keep: true,
-          src: e.url,
-          controls: true,
-          preload: 'metadata',
-          onloadedmetadata: (ev) => (ev.target.playbackRate = speed)
-        })
-      : h(
-          'button',
-          { class: 'audio-load', 'aria-label': voice ? 'Play voice message' : 'Play audio', onclick: () => void fetchMedia(m).then(() => setTimeout(() => root.querySelector(`[data-k="a-${CSS.escape(m.id)}"]`)?.play()?.catch(() => undefined), 0)).catch(fail) },
-          e?.state === 'loading' ? h('span', { class: 'spinner' }) : icon('play'),
-          h('span', { class: 'audio-label' }, voice ? icon('mic') : null, m.media?.seconds ? duration(m.media.seconds) : voice ? 'Voice message' : 'Audio'),
-          e?.state === 'error' ? h('span', { class: 'error-text small' }, 'Not available') : null
-        )
-  const tools = h(
+  const p = players.get(mediaKey(m.id))
+  const a = p?.audio
+  const seconds = m.media?.seconds ?? 0
+  const total = a && Number.isFinite(a.duration) ? a.duration : seconds
+  const frac = a && total ? Math.min(1, a.currentTime / total) : 0
+  const lit = Math.round(frac * BARS)
+  const playing = a && !a.paused
+  const player = h(
     'div',
-    { class: 'audio-tools' },
-    e?.state === 'ready'
-      ? h(
+    { class: `player${voice ? ' voice' : ''}`, 'data-player': m.id, 'data-seconds': String(seconds), style: `--p:${frac}` },
+    h(
+      'button',
+      { class: 'player-play', 'aria-label': playing ? 'Pause' : 'Play', onclick: () => void togglePlay(m) },
+      e?.state === 'loading' ? h('span', { class: 'spinner' }) : icon(playing ? 'pause' : 'play')
+    ),
+    h(
+      'div',
+      { class: 'player-main' },
+      h(
+        'div',
+        { class: 'wave', role: 'slider', 'aria-label': 'Position', 'aria-valuemin': '0', 'aria-valuemax': String(Math.round(total)), 'aria-valuenow': String(Math.round(a?.currentTime ?? 0)), onclick: (ev) => seek(m, ev) },
+        bars(m).map((v, i) => h('span', { class: `bar${i < lit ? ' on' : ''}`, style: `height:${Math.round(v * 100)}%` }))
+      ),
+      h(
+        'div',
+        { class: 'player-foot' },
+        h('span', { class: 'player-time' }, a && a.currentTime > 0 ? duration(a.currentTime) : duration(total)),
+        voice ? h('span', { class: 'player-kind' }, icon('mic')) : h('span', { class: 'player-kind' }, icon('music')),
+        h('span', { class: 'grow' }),
+        h(
           'button',
           {
             class: 'speed',
             tip: 'Playback speed',
+            'aria-label': `Speed ${speed}×`,
             onclick: () => {
               speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]
               try {
                 localStorage.setItem('whatsapp.speed', String(speed))
               } catch {}
-              for (const a of root.querySelectorAll('audio')) a.playbackRate = speed
+              for (const x of players.values()) x.audio.playbackRate = speed
               render()
             }
           },
           `${speed}×`
         )
-      : null,
-    canText && m.transcript === null && !st?.busy
-      ? h('button', { class: 'link-btn small', onclick: () => transcribe(m) }, icon('text'), 'Transcribe')
-      : null,
-    st?.busy ? h('span', { class: 'muted small', role: 'status' }, sttLabel(st)) : null
+      )
+    )
   )
+  const tools =
+    canText && m.transcript === null
+      ? h(
+          'div',
+          { class: 'audio-tools' },
+          st?.busy ? h('span', { class: 'muted small', role: 'status' }, sttLabel(st)) : h('button', { class: 'link-btn small', onclick: () => transcribe(m) }, icon('text'), 'Transcribe')
+        )
+      : null
   return [
     player,
+    e?.state === 'error' ? h('div', { class: 'error-text small' }, e.error || 'Not available') : null,
     tools,
     m.transcript !== null ? h('div', { class: 'transcript' }, m.transcript || '(no speech)') : null,
     st?.error ? h('div', { class: 'error-text small' }, st.error) : null
@@ -1152,6 +1266,7 @@ function actions(m) {
     QUICK_REACTIONS.slice(0, 3).map((em) => h('button', { class: 'quick', 'aria-label': `React ${em}`, tip: `React ${em}`, onclick: () => react(m, em) }, em)),
     iconButton('smile', 'More reactions', () => ((S.emojiFor = m.id), (S.emojiQuery = ''), render(), root.querySelector('[data-k="emoji-q"]')?.focus())),
     readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
+    m.kind !== 'system' ? iconButton('forward', 'Forward', () => openForward(m)) : null,
     m.text ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text) ? 'Copied' : 'Copy failed')) : null,
     canEdit ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     m.fromMe ? iconButton('trash', 'Delete for everyone', () => ((S.confirm = { text: 'Delete this message for everyone?', label: 'Delete', action: () => request('message.delete', { acct: S.nav.acct, chat: chat.id, id: m.id }) }), render())) : null,
@@ -1251,6 +1366,94 @@ function flash(anchor, text) {
   el.style.top = `${Math.max(8, r.top - 30)}px`
   document.body.append(el)
   setTimeout(() => el.remove(), 1200)
+}
+
+// ---------- forward ----------
+
+function openForward(m) {
+  S.forward = { msg: m, from: S.chat.id, query: '', picked: [], sending: false }
+  render()
+  root.querySelector('[data-k="forward-q"]')?.focus()
+}
+
+function forwardBox() {
+  const f = S.forward
+  if (!f) return null
+  const close = () => ((S.forward = null), render())
+  const shown = filterChats(S.chats ?? [], f.query, 'all').filter((c) => !c.readOnly).slice(0, 60)
+  const toggle = (id) => {
+    if (f.picked.includes(id)) f.picked = f.picked.filter((x) => x !== id)
+    else if (f.picked.length < 5) f.picked.push(id)
+    render()
+  }
+  return h(
+    'div',
+    { class: 'lightbox dim', role: 'dialog', 'aria-label': 'Forward message', onclick: close },
+    h(
+      'div',
+      { class: 'forward', onclick: (e) => e.stopPropagation() },
+      h('div', { class: 'forward-head' }, h('strong', {}, 'Forward to…'), h('span', { class: 'muted small' }, `${f.picked.length}/5`), h('span', { class: 'grow' }), iconButton('x', 'Close', close)),
+      h('div', { class: 'forward-preview muted small' }, quotedLine(f.msg)),
+      h('input', {
+        class: 'field',
+        type: 'search',
+        key: 'forward-q',
+        keep: true,
+        value: f.query,
+        placeholder: 'Search chats',
+        'aria-label': 'Search chats to forward to',
+        oninput: (e) => ((f.query = e.target.value), render()),
+        onkeydown: (e) => e.key === 'Escape' && close()
+      }),
+      h(
+        'div',
+        { class: 'forward-list' },
+        shown.map((c) =>
+          h(
+            'label',
+            { class: `forward-row${f.picked.includes(c.id) ? ' on' : ''}` },
+            h('input', { type: 'checkbox', checked: f.picked.includes(c.id), disabled: !f.picked.includes(c.id) && f.picked.length >= 5, onchange: () => toggle(c.id) }),
+            avatar(c.id, c.name, 'sm'),
+            h('span', { class: 'chat-name' }, c.name)
+          )
+        ),
+        shown.length ? null : h('p', { class: 'empty' }, 'No chats match.')
+      ),
+      h(
+        'button',
+        {
+          class: 'primary',
+          disabled: !f.picked.length || f.sending,
+          onclick: async () => {
+            f.sending = true
+            render()
+            try {
+              const { sent } = await request('message.forward', { acct: S.nav.acct, chat: f.from, id: f.msg.id, to: f.picked }, LONG)
+              S.forward = null
+              toast(`Forwarded to ${sent} chat${sent === 1 ? '' : 's'}`)
+            } catch (e) {
+              f.sending = false
+              fail(e)
+            }
+          }
+        },
+        icon('forward'),
+        f.sending ? 'Forwarding…' : `Forward${f.picked.length ? ` to ${f.picked.length}` : ''}`
+      )
+    )
+  )
+}
+
+let toastTimer = null
+function toast(text) {
+  S.toast = text
+  render()
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => ((S.toast = null), render()), 2500)
+}
+
+function toastBox() {
+  return S.toast ? h('div', { class: 'toast', role: 'status' }, S.toast) : null
 }
 
 // ---------- composer ----------
@@ -1656,6 +1859,7 @@ function searchScreen() {
       'aria-label': 'Search messages',
       oninput: (e) => {
         s.query = e.target.value
+        render()
         clearTimeout(s.timer)
         s.timer = setTimeout(runSearch, 400)
       },
@@ -1666,12 +1870,20 @@ function searchScreen() {
       }
     })
   )
+  // Chats by name or number come first, from the list already here.
+  const q = s.query.trim()
+  const chatHits = q ? filterChats(S.chats ?? [], q, 'all').slice(0, 6) : []
+  const chatsPart = chatHits.length
+    ? [h('div', { class: 'section-title pad' }, 'Chats'), chatHits.map((c) => h('button', { class: 'hit', onclick: () => openChat(c.id) }, avatar(c.id, c.name, 'sm'), h('span', { class: 'hit-text' }, h('span', { class: 'hit-who' }, c.name), h('span', { class: 'hit-body' }, c.last?.text ?? ''))))]
+    : null
   let body
-  if (s.loading && !s.hits) body = [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })]
-  else if (!s.hits) body = h('p', { class: 'empty' }, 'Searches the messages kept here: text, captions, file names and transcripts.')
-  else if (!s.hits.length) body = h('p', { class: 'empty' }, 'No messages match.')
+  if (s.loading && !s.hits) body = [chatsPart, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })]
+  else if (!s.hits) body = chatsPart ?? h('p', { class: 'empty' }, `${MOD}+F searches chats by name, and the messages kept here: text, captions, file names and transcripts.`)
+  else if (!s.hits.length) body = [chatsPart, h('p', { class: 'empty' }, 'No messages match.')]
   else
     body = [
+      chatsPart,
+      h('div', { class: 'section-title pad' }, 'Messages'),
       h('div', { class: 'muted small hit-count', role: 'status' }, `${s.hits.length}${s.hits.length >= 100 ? '+' : ''} messages`),
       s.hits.map((hit) =>
         h(
@@ -1763,7 +1975,8 @@ function render() {
   const kept = new Map()
   if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
   const next = screen()
-  const layers = [next, lightbox(), confirmBox()].filter(Boolean)
+  const modals = [forwardBox(), lightbox(), confirmBox()].filter(Boolean)
+  const layers = [next, ...modals, toastBox()].filter(Boolean)
   for (const fresh of layers.flatMap((l) => [...l.querySelectorAll('[data-keep]')])) {
     const old = kept.get(fresh.dataset.k)
     if (!old || old.tagName !== fresh.tagName) continue
@@ -1771,7 +1984,7 @@ function render() {
     fresh.replaceWith(old)
   }
   root.replaceChildren(...layers)
-  if (layers.length > 1) next.inert = true
+  if (modals.length) next.inert = true
   for (const el of root.querySelectorAll('textarea.composer')) autoGrow(el)
   const body = root.querySelector('[data-k="body"]')
   if (body) {
@@ -1842,6 +2055,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     if (S.lightbox) return (S.lightbox = null), render()
+    if (S.forward) return (S.forward = null), render()
     if (S.confirm) return (S.confirm = null), render()
     if (S.emojiFor) return (S.emojiFor = null), render()
     if (S.nav.screen === 'search' && e.target.dataset?.k !== 'search-q') return closeSearch()

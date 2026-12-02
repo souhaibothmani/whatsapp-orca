@@ -69,7 +69,7 @@ for (const [sel, what] of [
   ['.quoted', 'quoted reply'],
   ['.reaction.mine', 'my reaction'],
   ['.picture', 'photo'],
-  ['.audio-load', 'voice message'],
+  ['.player .wave', 'voice player'],
   ['.doc', 'document'],
   ['.poll', 'poll'],
   ['.deleted', 'deleted message'],
@@ -88,8 +88,10 @@ await page.click('.text a')
 if (!(await page.evaluate(() => window.__opened[0]))?.startsWith('https://logs.example.com')) fail('link not opened')
 
 // Voice: play loads it, Transcribe shows progress then the text.
-await page.click('.audio-load')
-await page.waitForSelector('audio.audio')
+if ((await page.locator('.player .bar').count()) !== 40) fail('voice bars')
+await page.click('.player-play')
+await page.waitForTimeout(300)
+if (!(await calls('media.get')).some((c) => c.id === 'g5')) fail('play did not load the voice message')
 await page.click('text=Transcribe')
 await page.waitForSelector('.transcript')
 if (!(await page.textContent('.transcript')).includes('call the vendor')) fail('transcript text')
@@ -105,6 +107,19 @@ await page.click('.doc [aria-label="Save"]')
 await page.waitForTimeout(200)
 const saved = await page.evaluate(() => window.__saved)
 if (saved[0]?.name !== 'plan.txt' || saved[0]?.size !== 23) fail('save: ' + JSON.stringify(saved))
+
+// Forward: from the hover bar, to two chats.
+await page.evaluate(() => document.activeElement?.blur())
+await page.hover('.msg:has-text("Fixed, redeploying now.") .bubble', { force: true })
+await page.click('.msg:has-text("Fixed, redeploying now.") [aria-label="Forward"]', { force: true })
+await page.waitForSelector('.forward')
+await page.click('.forward-row:has-text("Robin Vale")')
+await page.click('.forward-row:has-text("Sofia")')
+await snap('4b-forward')
+await page.click('.forward .primary')
+await page.waitForSelector('.toast >> text=Forwarded to 2 chats')
+const fwd = (await calls('message.forward')).at(-1)
+if (fwd?.id !== 'g9' || fwd.to.length !== 2) fail('forward: ' + JSON.stringify(fwd))
 
 // Mention: "@Ro" offers Robin; Enter picks; the sent text carries the number and the jid.
 await page.click(compose)
@@ -164,10 +179,13 @@ await page.click('text=Back to chat')
 // Search: Ctrl+F opens it, a hit opens its chat at the message.
 await page.keyboard.press('Control+f')
 await page.waitForSelector('[aria-label="Search messages"]')
+await page.keyboard.type('sofi')
+await page.waitForSelector('.section-title >> text=Chats')
+await page.fill('[aria-label="Search messages"]', '')
 await page.keyboard.type('free tomorrow')
-await page.waitForSelector('.hit')
+await page.waitForSelector('.section-title >> text=Messages')
 await snap('8-search')
-await page.click('.hit')
+await page.click('.hit >> text=Are you free tomorrow?')
 await page.waitForSelector('.msg.found >> text=Are you free tomorrow?')
 
 // Hover takes the keyboard but never into the message box.

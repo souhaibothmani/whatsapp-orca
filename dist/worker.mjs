@@ -11781,6 +11781,19 @@ var require_lib4 = __commonJS({
   }
 });
 
+// no-sharp:sharp
+var sharp_exports = {};
+__export(sharp_exports, {
+  default: () => sharp
+});
+function sharp() {
+  throw new Error("Images are not processed in this plugin.");
+}
+var init_sharp = __esm({
+  "no-sharp:sharp"() {
+  }
+});
+
 // node_modules/ms/index.js
 var require_ms = __commonJS({
   "node_modules/ms/index.js"(exports, module) {
@@ -128021,11 +128034,11 @@ import { Readable, Transform } from "stream";
 import { URL as URL2 } from "url";
 var getTmpFilesDirectory = () => tmpdir();
 var getImageProcessingLibrary = async () => {
-  const [jimp, sharp] = await Promise.all([import("jimp").catch(() => {
-  }), import("sharp").catch(() => {
+  const [jimp, sharp2] = await Promise.all([import("jimp").catch(() => {
+  }), Promise.resolve().then(() => (init_sharp(), sharp_exports)).catch(() => {
   })]);
-  if (sharp) {
-    return { sharp };
+  if (sharp2) {
+    return { sharp: sharp2 };
   }
   if (jimp) {
     return { jimp };
@@ -146313,7 +146326,8 @@ function content(raw) {
   }
   if (c3.audioMessage) {
     const m2 = c3.audioMessage;
-    return { ...base, kind: m2.ptt ? "voice" : "audio", media: media(m2), context: m2.contextInfo ?? null };
+    const wave = m2.waveform && m2.waveform.length ? Buffer.from(m2.waveform).toString("base64") : null;
+    return { ...base, kind: m2.ptt ? "voice" : "audio", media: { ...media(m2), waveform: wave }, context: m2.contextInfo ?? null };
   }
   if (c3.documentMessage) {
     const m2 = c3.documentMessage;
@@ -147847,6 +147861,21 @@ ${chat}`;
     const m2 = await s.keyOf(chat, id);
     await s.ready().sendMessage(chat, { react: { text: emoji, key: m2.key } });
     return { ok: true };
+  });
+  orca.panels.handle("message.forward", async ({ acct, chat, id, to }) => {
+    const s = session(acct);
+    if (!isJid(chat) || !isId(id) || !Array.isArray(to)) bad("chat, id and to are required");
+    chat = s.store.canon(chat);
+    const targets = [...new Set(to.filter(isJid).map((j2) => s.store.canon(j2)))];
+    if (!targets.length || targets.length > 5) bad("Forward to 1-5 chats");
+    const m2 = await s.keyOf(chat, id);
+    if (!m2.message) bad("This message cannot be forwarded");
+    let sent = 0;
+    for (const t of targets) {
+      await s.send(t, { forward: m2 });
+      sent++;
+    }
+    return { sent };
   });
   orca.panels.handle("message.delete", async ({ acct, chat, id }) => {
     const s = session(acct);

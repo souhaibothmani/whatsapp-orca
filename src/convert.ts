@@ -100,7 +100,8 @@ export function content(raw: WAMessageContent | null | undefined): Content {
   }
   if (c.audioMessage) {
     const m = c.audioMessage
-    return { ...base, kind: m.ptt ? 'voice' : 'audio', media: media(m), context: m.contextInfo ?? null }
+    const wave = m.waveform && m.waveform.length ? Buffer.from(m.waveform).toString('base64') : null
+    return { ...base, kind: m.ptt ? 'voice' : 'audio', media: { ...media(m), waveform: wave }, context: m.contextInfo ?? null }
   }
   if (c.documentMessage) {
     const m = c.documentMessage

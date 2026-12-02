@@ -15564,6 +15564,15 @@ var init_esm3 = __esm({
   }
 });
 
+// no-sharp:sharp
+function sharp() {
+  throw new Error("Images are not processed in this plugin.");
+}
+var init_sharp = __esm({
+  "no-sharp:sharp"() {
+  }
+});
+
 // node_modules/@huggingface/transformers/dist/transformers.node.mjs
 var transformers_node_exports = {};
 __export(transformers_node_exports, {
@@ -16551,7 +16560,6 @@ import { createRequire as createRequire2 } from "module";
 import fs5 from "fs";
 import { Readable } from "stream";
 import { pipeline as pipe } from "stream/promises";
-import sharp from "sharp";
 function isEmpty(obj) {
   return Object.keys(obj).length === 0;
 }
@@ -24142,6 +24150,7 @@ var init_transformers_node = __esm({
   "node_modules/@huggingface/transformers/dist/transformers.node.mjs"() {
     init_ort_node_min();
     init_esm3();
+    init_sharp();
     __defProp2 = Object.defineProperty;
     __require2 = /* @__PURE__ */ ((x) => typeof __require !== "undefined" ? __require : typeof Proxy !== "undefined" ? new Proxy(x, {
       get: (a, b) => (typeof __require !== "undefined" ? __require : a)[b]

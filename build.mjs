@@ -28,6 +28,22 @@ const noNative = {
 const ort = JSON.parse(await readFile('node_modules/onnxruntime-web/package.json', 'utf8')).version
 if (!(await readFile('src/stt.ts', 'utf8')).includes(`const ORT_VERSION = '${ort}'`)) throw new Error(`src/stt.ts must pin ORT_VERSION to ${ort} (and its file hashes)`)
 
+/**
+ * sharp (native image library) is imported by transformers.js at the top of a module: outside the
+ * build machine it does not exist, so it becomes a stand-in here. Images are never processed.
+ */
+const noSharp = {
+  name: 'no-sharp',
+  setup(b) {
+    b.onResolve({ filter: /^sharp$/ }, () => ({ path: 'sharp', namespace: 'no-sharp' }))
+    b.onLoad({ filter: /.*/, namespace: 'no-sharp' }, () => ({
+      // A function, not null: transformers.js checks at load time that an image library exists.
+      contents: "export default function sharp() { throw new Error('Images are not processed in this plugin.') }",
+      loader: 'js'
+    }))
+  }
+}
+
 const result = await build({
   entryPoints: { worker: 'src/worker.ts', 'stt-worker': 'src/stt-worker.ts' },
   outdir: 'dist',
@@ -37,9 +53,9 @@ const result = await build({
   platform: 'node',
   format: 'esm',
   target: 'node20',
-  plugins: [noNative],
+  plugins: [noNative, noSharp],
   // Optional helpers of Baileys and transformers that the plugin does not use.
-  external: ['sharp', 'jimp', 'link-preview-js', 'audio-decode', 'onnxruntime-node'],
+  external: ['jimp', 'link-preview-js', 'audio-decode', 'onnxruntime-node'],
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   logLevel: 'warning',
   legalComments: 'none',

@@ -68,6 +68,8 @@ export type Media = {
   seconds: number | null
   width: number | null
   height: number | null
+  /** Voice messages: the loudness bars WhatsApp sends (0-100 each), base64 bytes. */
+  waveform?: string | null
 }
 
 export type Msg = {
@@ -127,6 +129,8 @@ declare module 'orca' {
     'messages.load': { input: { acct: string; chat: string; before?: string }; output: MessagesPage & { chat: string; names: Names } }
     'message.send': { input: { acct: string; chat: string; text: string; replyTo?: string; mentions?: string[] }; output: Msg }
     'message.react': { input: { acct: string; chat: string; id: string; emoji: string }; output: { ok: true } }
+    /** Forwards one message to up to 5 chats, as WhatsApp allows. */
+    'message.forward': { input: { acct: string; chat: string; id: string; to: string[] }; output: { sent: number } }
     'message.delete': { input: { acct: string; chat: string; id: string }; output: { ok: true } }
     'message.edit': { input: { acct: string; chat: string; id: string; text: string }; output: { ok: true } }
     'chat.read': { input: { acct: string; chat: string }; output: { ok: true } }
