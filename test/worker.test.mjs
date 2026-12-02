@@ -275,3 +275,28 @@ test('disk caches: files sealed, least used trimmed, pictures kept across restar
   assert.equal(await b.get('3@s.whatsapp.net'), undefined)
   await rm(dir, { recursive: true })
 })
+
+test('repair: my messages filed under my own number go back to their chats', async () => {
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wa-repair-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const events = []
+  const s = new Session('a000000000001', dir, key, () => undefined, { changed() {}, qr() {}, pairingCode() {}, linked() {}, ended() {}, chats: () => events.push('chats'), messages() {}, incoming() {}, mediaGone() {} })
+  s.auth = { state: { creds: { me: { id: '15550000001:3@s.whatsapp.net', lid: '999:3@lid' } } }, flush: async () => {}, cancel() {} }
+  const ROBIN_LID = '777@lid'
+  // What 0.5.2 stored: Robin's LID mapped to MY number, and my message to Robin (plus a real note
+  // to myself) under my number.
+  s.store.meta.lidPn[ROBIN_LID] = ME
+  s.store.meta.lidPn['999@lid'] = ME
+  await s.store.add(ME, [
+    { key: { remoteJid: ROBIN_LID, fromMe: true, id: 'mine1' }, messageTimestamp: 10, message: { conversation: 'yess sto guardando' } },
+    { key: { remoteJid: ME, fromMe: true, id: 'note' }, messageTimestamp: 11, message: { conversation: 'note to self' } }
+  ])
+  await s.repairSelfChat()
+  assert.equal(s.store.meta.lidPn[ROBIN_LID], undefined, 'the wrong mapping is gone')
+  assert.equal(s.store.meta.lidPn['999@lid'], ME, 'my own LID stays mine')
+  assert.deepEqual((await s.store.messages(ROBIN_LID)).map((m) => m.key.id), ['mine1'])
+  assert.deepEqual((await s.store.messages(ME)).map((m) => m.key.id), ['note'])
+  assert.ok(events.includes('chats'))
+  await s.store.destroy()
+})

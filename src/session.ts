@@ -195,6 +195,10 @@ export class Session {
       if (u.connection === 'open') {
         this.failures = 0
         this.setStatus('open')
+        // Old wrong filing repaired, and chats still under a LID get their number when WhatsApp knows it.
+        void this.repairSelfChat()
+          .then(() => this.learnLids(Object.keys(this.store.meta.chats).filter((id) => id.endsWith('@lid'))))
+          .catch((e) => this.log(`chat repair failed: ${(e as Error).message}`))
         if (!this.wasOpen) {
           this.wasOpen = true
           // A device just linked: the phone now sends its history.
@@ -330,16 +334,84 @@ export class Session {
   /** The chat a message belongs to, as the store keys it; learns LID -> phone on the way. */
   private chatOf(key: WAMessageKey): string {
     const remote = key.remoteJid ?? ''
-    if (key.remoteJidAlt && remote.endsWith('@lid') && key.remoteJidAlt.endsWith('@s.whatsapp.net')) void this.mapLid(remote, key.remoteJidAlt)
+    // Baileys' remoteJidAlt is the SENDER's other address: on my own messages it is my number, not
+    // the chat's. Only someone else's message tells the chat's number.
+    const alt = key.fromMe ? undefined : key.remoteJidAlt
+    if (alt && remote.endsWith('@lid') && alt.endsWith('@s.whatsapp.net')) void this.mapLid(remote, alt)
     if (key.participant && key.participantAlt) {
       const [lid, pn] = key.participant.endsWith('@lid') ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant]
       if (lid.endsWith('@lid') && pn.endsWith('@s.whatsapp.net')) void this.mapLid(lid, pn)
     }
-    return this.store.canon(key.remoteJidAlt && remote.endsWith('@lid') ? key.remoteJidAlt : remote)
+    return this.store.canon(alt && remote.endsWith('@lid') ? alt : remote)
+  }
+
+  /** My own LID (no device), when WhatsApp gave one. */
+  private get myLid(): string {
+    const lid = this.auth?.state.creds.me?.lid
+    return lid ? jidNormalizedUser(lid) : ''
   }
 
   private async mapLid(lid: string, pn: string): Promise<void> {
+    // Someone else's LID is never my number (that was the sender of my own message).
+    if (jidNormalizedUser(pn) === this.me && jidNormalizedUser(lid) !== this.myLid) return
     if (await this.store.mapLid(lid, pn)) this.hooks.chats()
+  }
+
+  /** Phone numbers for the chats' LIDs that are still unknown here, from Baileys' own table. */
+  private async learnLids(lids: Iterable<string>): Promise<void> {
+    const repo = this.sock?.signalRepository as { lidMapping?: { getPNForLID(lid: string): Promise<string | null> } } | undefined
+    if (!repo?.lidMapping) return
+    for (const raw of new Set(lids)) {
+      const lid = jidNormalizedUser(raw)
+      if (!lid.endsWith('@lid') || this.store.meta.lidPn[lid] || lid === this.myLid) continue
+      const pn = await repo.lidMapping.getPNForLID(lid).catch(() => null)
+      if (pn) await this.mapLid(lid, pn)
+    }
+  }
+
+  /**
+   * Repairs what versions before 0.5.3 stored: my own messages filed under my number (the chat
+   * named "You"), and LIDs of others mapped to my number. Messages go back to their chats.
+   */
+  private async repairSelfChat(): Promise<void> {
+    const me = this.me
+    if (!me) return
+    let fixed = false
+    for (const [lid, pn] of Object.entries(this.store.meta.lidPn)) {
+      if (pn === me && lid !== this.myLid) {
+        delete this.store.meta.lidPn[lid]
+        fixed = true
+      }
+    }
+    const list = await this.store.messages(me)
+    const isMine = (jid: string) => {
+      const j = jidNormalizedUser(jid)
+      return j === me || (!!this.myLid && j === this.myLid)
+    }
+    const moves = new Map<string, WAMessage[]>()
+    for (const m of list) {
+      const remote = m.key.remoteJid ?? ''
+      if (!remote || isMine(remote) || remote.endsWith('@g.us')) continue
+      const to = this.store.canon(remote)
+      if (to === me) continue
+      moves.set(to, [...(moves.get(to) ?? []), m])
+    }
+    if (!moves.size && !fixed) return
+    await this.learnLids([...moves.keys()])
+    for (const [to, msgs] of moves) {
+      const target = this.store.canon(to)
+      await this.store.add(target, msgs)
+      await this.store.remove(me, msgs.map((m) => m.key.id!))
+      const meta = this.store.chat(target)
+      meta.t = Math.max(meta.t, ...msgs.map((m) => num(m.messageTimestamp)))
+      await this.noteLast(target)
+    }
+    const left = await this.store.messages(me)
+    if (!left.length) delete this.store.meta.chats[me]
+    else await this.noteLast(me)
+    this.store.touch()
+    this.log(`moved ${[...moves.values()].reduce((n, x) => n + x.length, 0)} messages back to their chats`)
+    this.hooks.chats()
   }
 
   /** Keeps the chat list's line of the newest message. */
@@ -446,6 +518,8 @@ export class Session {
   }
 
   private async upsert(messages: WAMessage[], live: boolean): Promise<void> {
+    // My own message to someone known only by LID: their number first, or it opens a second chat.
+    await this.learnLids(messages.filter((m) => m.key.fromMe && m.key.remoteJid?.endsWith('@lid')).map((m) => m.key.remoteJid!))
     const byChat = new Map<string, WAMessage[]>()
     for (const m of messages) {
       if (!m.key?.id || !m.key.remoteJid) continue

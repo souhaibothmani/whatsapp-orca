@@ -187292,6 +187292,14 @@ var Store = class {
     if (!this.gone) f.writer.mark();
     return f.list[i];
   }
+  /** Takes messages out of a chat (they moved to another). */
+  async remove(chat, ids) {
+    const f = await this.file(chat);
+    const gone = new Set(ids);
+    const before = f.list.length;
+    f.list = f.list.filter((m2) => !gone.has(m2.key.id ?? ""));
+    if (f.list.length !== before && !this.gone) f.writer.mark();
+  }
   async dropChatFile(chat) {
     const f = this.open.get(chat);
     f?.writer.cancel();
@@ -187453,6 +187461,7 @@ var Session = class {
       if (u.connection === "open") {
         this.failures = 0;
         this.setStatus("open");
+        void this.repairSelfChat().then(() => this.learnLids(Object.keys(this.store.meta.chats).filter((id) => id.endsWith("@lid")))).catch((e) => this.log(`chat repair failed: ${e.message}`));
         if (!this.wasOpen) {
           this.wasOpen = true;
           if (this.newLink) {
@@ -187574,15 +187583,77 @@ var Session = class {
   /** The chat a message belongs to, as the store keys it; learns LID -> phone on the way. */
   chatOf(key) {
     const remote = key.remoteJid ?? "";
-    if (key.remoteJidAlt && remote.endsWith("@lid") && key.remoteJidAlt.endsWith("@s.whatsapp.net")) void this.mapLid(remote, key.remoteJidAlt);
+    const alt = key.fromMe ? void 0 : key.remoteJidAlt;
+    if (alt && remote.endsWith("@lid") && alt.endsWith("@s.whatsapp.net")) void this.mapLid(remote, alt);
     if (key.participant && key.participantAlt) {
       const [lid, pn] = key.participant.endsWith("@lid") ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant];
       if (lid.endsWith("@lid") && pn.endsWith("@s.whatsapp.net")) void this.mapLid(lid, pn);
     }
-    return this.store.canon(key.remoteJidAlt && remote.endsWith("@lid") ? key.remoteJidAlt : remote);
+    return this.store.canon(alt && remote.endsWith("@lid") ? alt : remote);
+  }
+  /** My own LID (no device), when WhatsApp gave one. */
+  get myLid() {
+    const lid = this.auth?.state.creds.me?.lid;
+    return lid ? jidNormalizedUser(lid) : "";
   }
   async mapLid(lid, pn) {
+    if (jidNormalizedUser(pn) === this.me && jidNormalizedUser(lid) !== this.myLid) return;
     if (await this.store.mapLid(lid, pn)) this.hooks.chats();
+  }
+  /** Phone numbers for the chats' LIDs that are still unknown here, from Baileys' own table. */
+  async learnLids(lids) {
+    const repo = this.sock?.signalRepository;
+    if (!repo?.lidMapping) return;
+    for (const raw of new Set(lids)) {
+      const lid = jidNormalizedUser(raw);
+      if (!lid.endsWith("@lid") || this.store.meta.lidPn[lid] || lid === this.myLid) continue;
+      const pn = await repo.lidMapping.getPNForLID(lid).catch(() => null);
+      if (pn) await this.mapLid(lid, pn);
+    }
+  }
+  /**
+   * Repairs what versions before 0.5.3 stored: my own messages filed under my number (the chat
+   * named "You"), and LIDs of others mapped to my number. Messages go back to their chats.
+   */
+  async repairSelfChat() {
+    const me = this.me;
+    if (!me) return;
+    let fixed = false;
+    for (const [lid, pn] of Object.entries(this.store.meta.lidPn)) {
+      if (pn === me && lid !== this.myLid) {
+        delete this.store.meta.lidPn[lid];
+        fixed = true;
+      }
+    }
+    const list = await this.store.messages(me);
+    const isMine = (jid) => {
+      const j2 = jidNormalizedUser(jid);
+      return j2 === me || !!this.myLid && j2 === this.myLid;
+    };
+    const moves = /* @__PURE__ */ new Map();
+    for (const m2 of list) {
+      const remote = m2.key.remoteJid ?? "";
+      if (!remote || isMine(remote) || remote.endsWith("@g.us")) continue;
+      const to = this.store.canon(remote);
+      if (to === me) continue;
+      moves.set(to, [...moves.get(to) ?? [], m2]);
+    }
+    if (!moves.size && !fixed) return;
+    await this.learnLids([...moves.keys()]);
+    for (const [to, msgs] of moves) {
+      const target = this.store.canon(to);
+      await this.store.add(target, msgs);
+      await this.store.remove(me, msgs.map((m2) => m2.key.id));
+      const meta = this.store.chat(target);
+      meta.t = Math.max(meta.t, ...msgs.map((m2) => num(m2.messageTimestamp)));
+      await this.noteLast(target);
+    }
+    const left = await this.store.messages(me);
+    if (!left.length) delete this.store.meta.chats[me];
+    else await this.noteLast(me);
+    this.store.touch();
+    this.log(`moved ${[...moves.values()].reduce((n, x2) => n + x2.length, 0)} messages back to their chats`);
+    this.hooks.chats();
   }
   /** Keeps the chat list's line of the newest message. */
   async noteLast(chat) {
@@ -187677,6 +187748,7 @@ var Session = class {
     }
   }
   async upsert(messages, live) {
+    await this.learnLids(messages.filter((m2) => m2.key.fromMe && m2.key.remoteJid?.endsWith("@lid")).map((m2) => m2.key.remoteJid));
     const byChat = /* @__PURE__ */ new Map();
     for (const m2 of messages) {
       if (!m2.key?.id || !m2.key.remoteJid) continue;

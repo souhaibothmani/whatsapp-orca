@@ -225,6 +225,15 @@ export class Store {
     return f.list[i]
   }
 
+  /** Takes messages out of a chat (they moved to another). */
+  async remove(chat: string, ids: string[]): Promise<void> {
+    const f = await this.file(chat)
+    const gone = new Set(ids)
+    const before = f.list.length
+    f.list = f.list.filter((m) => !gone.has(m.key.id ?? ''))
+    if (f.list.length !== before && !this.gone) f.writer.mark()
+  }
+
   async dropChatFile(chat: string): Promise<void> {
     const f = this.open.get(chat)
     f?.writer.cancel()
