@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
-import { FORWARDABLE, isViewOnce, previewLine, userPart } from './convert.ts'
+import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, previewLine, userPart } from './convert.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
 import { Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
@@ -948,22 +948,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     return out
   })
 
-  orca.panels.handle('emoji.seed', async ({ acct }) => {
+  orca.panels.handle('emoji.seed', async ({ acct }, { signal }) => {
     const s = session(acct)
     const counts: Record<string, number> = {}
     let messages = 0
-    const seg = new Intl.Segmenter()
+    let chats = 0
+    const started = Date.now()
+    // Enough to know your habits, and quick: the 200 newest chats, 20 seconds at most.
     for await (const [, list] of s.store.allMessages()) {
+      if (signal.aborted || ++chats > 200 || Date.now() - started > 20_000) break
       for (const m of list) {
         // My own reactions, on anyone's message.
-        for (const r of m.reactions ?? []) if (r.key?.fromMe && r.text) counts[r.text] = (counts[r.text] ?? 0) + 1
+        for (const r of m.reactions ?? []) if (r.key?.fromMe && r.text && isEmoji(r.text)) counts[r.text] = (counts[r.text] ?? 0) + 1
         if (!m.key.fromMe) continue
+        const msg = s.msg('', m)
+        // Group events and forwards are not what I typed.
+        if (msg.kind === 'system' || msg.forwarded) continue
         messages++
-        const text = s.msg('', m).text
-        for (const { segment } of seg.segment(text)) if (/\p{Extended_Pictographic}/u.test(segment)) counts[segment] = (counts[segment] ?? 0) + 1
+        for (const e of emojiIn(msg.text)) counts[e] = (counts[e] ?? 0) + 1
       }
     }
-    return { counts, messages }
+    return { counts, messages, done: !s.syncing }
   })
 
   /** Rises on every search of an account: an older scan stops (a panel's cancel may not reach here). */

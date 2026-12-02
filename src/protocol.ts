@@ -172,7 +172,8 @@ declare module 'orca' {
     'group.info': { input: { acct: string; chat: string }; output: GroupInfo & { names: Names } }
     'avatars.get': { input: { acct: string; ids: string[] }; output: Record<string, string | null> }
     /** Your emoji in the messages kept here (your texts and your reactions), for the picker. */
-    'emoji.seed': { input: { acct: string }; output: { counts: Record<string, number>; messages: number } }
+    /** `done`: the phone's sync is over, so an empty answer is final. */
+    'emoji.seed': { input: { acct: string }; output: { counts: Record<string, number>; messages: number; done: boolean } }
     'search.run': { input: { acct: string; query: string }; output: { hits: SearchHit[]; names: Names } }
   }
 

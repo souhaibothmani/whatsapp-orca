@@ -241,6 +241,22 @@ export function toMsg(m: WAMessage, me: string, canon: (jid: string) => string, 
   }
 }
 
+const segmenter = new Intl.Segmenter()
+/**
+ * A real emoji, not a symbol that only may draw as one (©, ™, ‼ draw as text): shown as emoji by
+ * default, or asked to (U+FE0F), or with a skin tone; keycaps (1️⃣) count too.
+ */
+export function isEmoji(s: string): boolean {
+  return /\p{Emoji_Presentation}|\uFE0F|[\u{1F3FB}-\u{1F3FF}]|\u20E3/u.test(s)
+}
+
+/** The emoji in a text, one per drawn emoji. */
+export function emojiIn(text: string): string[] {
+  const out: string[] = []
+  for (const { segment } of segmenter.segment(text)) if (isEmoji(segment)) out.push(segment)
+  return out
+}
+
 /** One line for a chat list or a notification. */
 export function previewLine(msg: Pick<Msg, 'kind' | 'text' | 'media' | 'poll' | 'location'> & { viewOnce?: boolean }): string {
   if (msg.viewOnce) return 'View once message'

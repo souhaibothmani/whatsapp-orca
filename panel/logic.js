@@ -284,7 +284,8 @@ export function countEmoji(text) {
   const out = {}
   if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return out
   for (const { segment } of new Intl.Segmenter().segment(String(text ?? ''))) {
-    if (/\p{Extended_Pictographic}/u.test(segment)) out[segment] = (out[segment] ?? 0) + 1
+    // Real emoji only: © or ™ draw as text; a keycap (1️⃣) or a skin tone counts.
+    if (/\p{Emoji_Presentation}|\uFE0F|[\u{1F3FB}-\u{1F3FF}]|\u20E3/u.test(segment)) out[segment] = (out[segment] ?? 0) + 1
   }
   return out
 }

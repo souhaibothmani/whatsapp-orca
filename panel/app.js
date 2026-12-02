@@ -1417,8 +1417,11 @@ function useEmoji(counts, seededAcct = null) {
   S.emojiUsage = addUsage(S.emojiUsage, counts)
   emojiWrites = emojiWrites
     .then(async () => {
-      const stored = await orca.storage.get(EMOJI_KEY).catch(() => null)
+      // A failed read is not "nothing stored": writing then would wipe every count.
+      const stored = await orca.storage.get(EMOJI_KEY)
       const base = stored && typeof stored === 'object' ? stored : { usage: {}, seeded: [] }
+      // Another panel seeded this account meanwhile: its counts are in already.
+      if (seededAcct && (base.seeded ?? []).includes(seededAcct)) counts = {}
       const next = { usage: addUsage(base.usage, counts), seeded: seededAcct ? [...new Set([...(base.seeded ?? []), seededAcct])] : (base.seeded ?? []) }
       S.emojiUsage = next.usage
       await orca.storage.set(EMOJI_KEY, next)
@@ -1436,8 +1439,8 @@ async function seedEmojiUsage() {
     for (const a of S.accounts) {
       if ((saved.seeded ?? []).includes(a.id)) continue
       const answer = await request('emoji.seed', { acct: a.id }, LONG).catch(() => null)
-      // Nothing of yours here yet (the phone still syncing): asked again next time.
-      if (answer && answer.messages > 0) useEmoji(answer.counts, a.id)
+      // Nothing of yours yet while the phone still syncs: asked again next time; else it is done.
+      if (answer && (answer.messages > 0 || answer.done)) useEmoji(answer.counts, a.id)
     }
   } finally {
     seeding = false

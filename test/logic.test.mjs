@@ -80,6 +80,8 @@ test('lists', () => {
 test('emoji you use most', async () => {
   const { countEmoji, addUsage, topEmoji, emojiName } = await import('../panel/logic.js')
   assert.deepEqual(countEmoji('ok 🙏🙏 grazie ❤️ 👍🏽'), { '🙏': 2, '❤️': 1, '👍🏽': 1 })
+  // Symbols that draw as text are not emoji; a keycap is.
+  assert.deepEqual(countEmoji('© 2026 Acme™ ‼ 1️⃣'), { '1️⃣': 1 })
   let u = addUsage({}, { '🙏': 2, '😂': 2 }, 1)
   u = addUsage(u, { '😂': 0, '🔥': 1 }, 2)
   u = addUsage(u, { '😂': 0 }, 3)

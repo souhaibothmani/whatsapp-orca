@@ -145,7 +145,7 @@ const handlers = {
   },
   'group.info': () => ({ subject: 'Acme team', desc: 'Deploys and *coffee*.', owner: ROBIN, created: now - 86400 * 30, announce: false, participants: [{ id: ME, admin: true }, { id: ROBIN, admin: true }, { id: SOFIA, admin: false }, { id: PAT, admin: false }], names }),
   // As the worker: the emoji of my own messages and reactions kept here.
-  'emoji.seed': () => ({ counts: { '🙏': 3, '😂': 1 }, messages: 4 }),
+  'emoji.seed': () => ({ counts: { '🙏': 3, '😂': 1 }, messages: 4, done: true }),
   'avatars.get': ({ ids }) => Object.fromEntries(ids.map((i) => [i, null])),
   'search.run': ({ query }) => {
     const hits = []

@@ -186949,6 +186949,15 @@ function toMsg(m2, me, canon, transcript = null) {
     ...raw ? {} : { kind: "unsupported" }
   };
 }
+var segmenter = new Intl.Segmenter();
+function isEmoji(s) {
+  return new RegExp("\\p{Emoji_Presentation}|\\uFE0F|[\\u{1F3FB}-\\u{1F3FF}]|\\u20E3", "u").test(s);
+}
+function emojiIn(text) {
+  const out = [];
+  for (const { segment } of segmenter.segment(text)) if (isEmoji(segment)) out.push(segment);
+  return out;
+}
 function previewLine(msg) {
   if (msg.viewOnce) return "View once message";
   const label = {
@@ -189099,21 +189108,24 @@ ${chat}`;
     for (const k2 of Object.keys(out)) if (bytes(out) > ANSWER_BYTES) out[k2] = null;
     return out;
   });
-  orca.panels.handle("emoji.seed", async ({ acct }) => {
+  orca.panels.handle("emoji.seed", async ({ acct }, { signal }) => {
     const s = session(acct);
     const counts = {};
     let messages = 0;
-    const seg = new Intl.Segmenter();
+    let chats = 0;
+    const started = Date.now();
     for await (const [, list] of s.store.allMessages()) {
+      if (signal.aborted || ++chats > 200 || Date.now() - started > 2e4) break;
       for (const m2 of list) {
-        for (const r of m2.reactions ?? []) if (r.key?.fromMe && r.text) counts[r.text] = (counts[r.text] ?? 0) + 1;
+        for (const r of m2.reactions ?? []) if (r.key?.fromMe && r.text && isEmoji(r.text)) counts[r.text] = (counts[r.text] ?? 0) + 1;
         if (!m2.key.fromMe) continue;
+        const msg = s.msg("", m2);
+        if (msg.kind === "system" || msg.forwarded) continue;
         messages++;
-        const text = s.msg("", m2).text;
-        for (const { segment } of seg.segment(text)) if (new RegExp("\\p{Extended_Pictographic}", "u").test(segment)) counts[segment] = (counts[segment] ?? 0) + 1;
+        for (const e of emojiIn(msg.text)) counts[e] = (counts[e] ?? 0) + 1;
       }
     }
-    return { counts, messages };
+    return { counts, messages, done: !s.syncing };
   });
   const searchGen = /* @__PURE__ */ new Map();
   orca.panels.handle("search.run", async ({ acct, query }, { signal }) => {
