@@ -959,7 +959,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (signal.aborted || ++chats > 200 || Date.now() - started > 20_000) break
       for (const m of list) {
         // My own reactions, on anyone's message.
-        for (const r of m.reactions ?? []) if (r.key?.fromMe && r.text && isEmoji(r.text)) counts[r.text] = (counts[r.text] ?? 0) + 1
+        for (const r of m.reactions ?? []) {
+          if (!r.key?.fromMe || !r.text) continue
+          // A reaction is always an emoji; some phones send ❤ without U+FE0F: counted as ❤️.
+          const e = isEmoji(r.text) ? r.text : isEmoji(`${r.text}\uFE0F`) ? `${r.text}\uFE0F` : null
+          if (e) counts[e] = (counts[e] ?? 0) + 1
+        }
         if (!m.key.fromMe) continue
         const msg = s.msg('', m)
         // Group events and forwards are not what I typed.

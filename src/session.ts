@@ -67,6 +67,8 @@ export class Session {
   private retry: NodeJS.Timeout | null = null
   private pairingAsked = false
   private wasOpen = false
+  /** Linked in this worker's life (not an account kept from before): its history is coming. */
+  private newLink = false
   private generation = 0
 
   constructor(
@@ -110,6 +112,7 @@ export class Session {
     if (!this.auth) {
       await this.store.load()
       this.auth = await loadAuth(this.dir, this.key, this.log)
+      this.newLink = !this.auth.state.creds.me?.id
     }
     await this.connect()
   }
@@ -178,6 +181,8 @@ export class Session {
         this.setStatus('open')
         if (!this.wasOpen) {
           this.wasOpen = true
+          // A device just linked: the phone now sends its history.
+          if (this.newLink) this.syncing = true
           this.hooks.linked()
         }
         void this.loadGroups()
@@ -185,9 +190,11 @@ export class Session {
       if (u.connection === 'close') this.closed(sock, (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode, u.lastDisconnect?.error?.message)
     })
     sock.ev.on('messaging-history.set', (h) => void this.history(h).catch((e) => this.log(`history not stored: ${(e as Error).message}`)))
-    sock.ev.on('messaging-history.status', (s) => {
-      if (!live()) return
-      this.syncing = s.status !== 'complete'
+    // Baileys 7 says only when the phone's history is over ('complete', or 'paused' after a quiet
+    // while); it starts as "syncing" at the first open of a new link.
+    sock.ev.on('messaging-history.status', () => {
+      if (!live() || !this.syncing) return
+      this.syncing = false
       this.hooks.changed()
     })
     sock.ev.on('chats.upsert', (chats) => this.chatsUpsert(chats))

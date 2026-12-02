@@ -187349,6 +187349,8 @@ var Session = class {
   retry = null;
   pairingAsked = false;
   wasOpen = false;
+  /** Linked in this worker's life (not an account kept from before): its history is coming. */
+  newLink = false;
   generation = 0;
   get me() {
     const id = this.auth?.state.creds.me?.id;
@@ -187374,6 +187376,7 @@ var Session = class {
     if (!this.auth) {
       await this.store.load();
       this.auth = await loadAuth(this.dir, this.key, this.log);
+      this.newLink = !this.auth.state.creds.me?.id;
     }
     await this.connect();
   }
@@ -187436,6 +187439,7 @@ var Session = class {
         this.setStatus("open");
         if (!this.wasOpen) {
           this.wasOpen = true;
+          if (this.newLink) this.syncing = true;
           this.hooks.linked();
         }
         void this.loadGroups();
@@ -187443,9 +187447,9 @@ var Session = class {
       if (u.connection === "close") this.closed(sock, u.lastDisconnect?.error?.output?.statusCode, u.lastDisconnect?.error?.message);
     });
     sock.ev.on("messaging-history.set", (h) => void this.history(h).catch((e) => this.log(`history not stored: ${e.message}`)));
-    sock.ev.on("messaging-history.status", (s) => {
-      if (!live()) return;
-      this.syncing = s.status !== "complete";
+    sock.ev.on("messaging-history.status", () => {
+      if (!live() || !this.syncing) return;
+      this.syncing = false;
       this.hooks.changed();
     });
     sock.ev.on("chats.upsert", (chats) => this.chatsUpsert(chats));
@@ -189117,7 +189121,11 @@ ${chat}`;
     for await (const [, list] of s.store.allMessages()) {
       if (signal.aborted || ++chats > 200 || Date.now() - started > 2e4) break;
       for (const m2 of list) {
-        for (const r of m2.reactions ?? []) if (r.key?.fromMe && r.text && isEmoji(r.text)) counts[r.text] = (counts[r.text] ?? 0) + 1;
+        for (const r of m2.reactions ?? []) {
+          if (!r.key?.fromMe || !r.text) continue;
+          const e = isEmoji(r.text) ? r.text : isEmoji(`${r.text}\uFE0F`) ? `${r.text}\uFE0F` : null;
+          if (e) counts[e] = (counts[e] ?? 0) + 1;
+        }
         if (!m2.key.fromMe) continue;
         const msg = s.msg("", m2);
         if (msg.kind === "system" || msg.forwarded) continue;
