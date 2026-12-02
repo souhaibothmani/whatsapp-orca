@@ -15,7 +15,8 @@ const noNative = {
       contents:
         "import * as __ortWeb from 'onnxruntime-web';\n" +
         (await readFile(a.path, 'utf8')).replace(/requireFromHere\("onnxruntime-node"\)/g, '__ortWeb').replace(/requireFromHere\("sharp"\)/g, 'null')
-          // A model class name (unused here) that GitHub's secret scanning reads as a Mistral API key.
+          // A model class name that GitHub's secret scanning reads as a Mistral API key. Renamed, the
+          // "mistral3" models no longer load by name: fine while the plugin only uses Whisper.
           .replace(/\bMistral3ForConditionalGeneration\b/g, 'Mistral3$$ForConditionalGeneration'),
       loader: 'js',
       resolveDir: a.path.replace(/[/\\][^/\\]*$/, '')
