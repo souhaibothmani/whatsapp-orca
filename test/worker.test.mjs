@@ -200,6 +200,7 @@ test('view once: hidden, not forwardable', () => {
     assert.equal(msg.text, '')
   }
   assert.equal(isViewOnce(wa('n', { imageMessage: { mimetype: 'image/jpeg' } }).message), false)
+  assert.equal(previewLine(toMsg(wrapped, ME, canon)), 'View once message')
   assert.equal(FORWARDABLE.has('poll'), false)
   assert.equal(FORWARDABLE.has('document'), true)
 })

@@ -146456,6 +146456,7 @@ function toMsg(m2, me, canon, transcript = null) {
   };
 }
 function previewLine(msg) {
+  if (msg.viewOnce) return "View once message";
   const label = {
     image: "\u{1F4F7} Photo",
     video: "\u{1F3A5} Video",
@@ -147876,20 +147877,20 @@ ${chat}`;
     const s = session(acct);
     if (!isJid(chat) || !isId(id) || !Array.isArray(to)) bad("chat, id and to are required");
     chat = s.store.canon(chat);
-    const targets = [...new Set(to.filter(isJid).map((j2) => s.store.canon(j2)))];
+    const targets = [...new Map(to.filter(isJid).map((j2) => [s.store.canon(j2), j2])).entries()];
     if (!targets.length || targets.length > 5) bad("Forward to 1-5 chats");
     const m2 = await s.keyOf(chat, id);
     const kind = s.msg(chat, m2).kind;
     if (!m2.message || isViewOnce(m2.message) || !FORWARDABLE.has(kind)) bad("This message cannot be forwarded");
     const failed = [];
     let sent = 0;
-    for (const t of targets) {
+    for (const [t, asked] of targets) {
       try {
         await s.send(t, { forward: m2 });
         sent++;
       } catch (e) {
         log(`forward failed: ${e.message}`);
-        failed.push(t);
+        failed.push(asked);
       }
     }
     if (!sent) throw new Error("The message was not forwarded. Is WhatsApp connected?");

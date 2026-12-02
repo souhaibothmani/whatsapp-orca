@@ -242,7 +242,8 @@ export function toMsg(m: WAMessage, me: string, canon: (jid: string) => string, 
 }
 
 /** One line for a chat list or a notification. */
-export function previewLine(msg: Pick<Msg, 'kind' | 'text' | 'media' | 'poll' | 'location'>): string {
+export function previewLine(msg: Pick<Msg, 'kind' | 'text' | 'media' | 'poll' | 'location'> & { viewOnce?: boolean }): string {
+  if (msg.viewOnce) return 'View once message'
   const label: Partial<Record<MsgKind, string>> = {
     image: '📷 Photo',
     video: '🎥 Video',

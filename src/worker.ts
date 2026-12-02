@@ -517,7 +517,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const s = session(acct)
     if (!isJid(chat) || !isId(id) || !Array.isArray(to)) bad('chat, id and to are required')
     chat = s.store.canon(chat)
-    const targets = [...new Set(to.filter(isJid).map((j) => s.store.canon(j)))]
+    // Each target with the id the panel sent, so `failed` names the chats as the panel knows them.
+    const targets = [...new Map(to.filter(isJid).map((j) => [s.store.canon(j), j])).entries()]
     if (!targets.length || targets.length > 5) bad('Forward to 1-5 chats')
     const m = await s.keyOf(chat, id)
     const kind = s.msg(chat, m).kind
@@ -525,13 +526,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Each chat on its own: one that fails does not stop the others, and is named in the answer.
     const failed: string[] = []
     let sent = 0
-    for (const t of targets) {
+    for (const [t, asked] of targets) {
       try {
         await s.send(t, { forward: m })
         sent++
       } catch (e) {
         log(`forward failed: ${(e as Error).message}`)
-        failed.push(t)
+        failed.push(asked)
       }
     }
     if (!sent) throw new Error('The message was not forwarded. Is WhatsApp connected?')

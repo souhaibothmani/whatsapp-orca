@@ -1413,6 +1413,7 @@ function forwardBox() {
       { class: 'forward', onclick: (e) => e.stopPropagation() },
       h('div', { class: 'forward-head' }, h('strong', {}, 'Forward to…'), h('span', { class: 'muted small' }, `${f.picked.length}/5`), h('span', { class: 'grow' }), iconButton('x', 'Close', close)),
       h('div', { class: 'forward-preview muted small' }, quotedLine(f.msg)),
+      f.error ? h('div', { class: 'error-text small', role: 'alert' }, f.error) : null,
       h('input', {
         class: 'field',
         type: 'search',
@@ -1452,14 +1453,15 @@ function forwardBox() {
                 // Only the chats that failed stay picked, so a retry does not send twice.
                 f.picked = f.picked.filter((id) => failed.includes(id))
                 f.sending = false
-                S.error = `Forwarded to ${sent}; not to ${failed.map((id) => N(id)).join(', ')}. Try those again.`
+                f.error = `Forwarded to ${sent}; not to ${failed.map((id) => N(id)).join(', ')}. Try those again.`
                 return render()
               }
               S.forward = null
               toast(`Forwarded to ${sent} chat${sent === 1 ? '' : 's'}`)
             } catch (e) {
               f.sending = false
-              fail(e)
+              f.error = e.message
+              render()
             }
           }
         },
