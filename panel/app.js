@@ -1446,6 +1446,7 @@ function forwardBox() {
           disabled: !f.picked.length || f.sending,
           onclick: async () => {
             f.sending = true
+            f.error = null
             render()
             try {
               const { sent, failed } = await request('message.forward', { acct: S.nav.acct, chat: f.from, id: f.msg.id, to: f.picked }, LONG)
