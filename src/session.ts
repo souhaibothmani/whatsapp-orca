@@ -1,0 +1,623 @@
+// One linked account: its WhatsApp connection (a linked device, like WhatsApp Web), kept open and
+// reconnected, and the events that fill its store.
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  downloadMediaMessage,
+  fetchLatestBaileysVersion,
+  getContentType,
+  jidNormalizedUser,
+  normalizeMessageContent,
+  updateMessageWithReaction,
+  WAMessageStubType
+} from 'baileys'
+import type { AnyMessageContent, Chat, Contact, GroupMetadata, WAMessage, WAMessageKey, WASocket } from 'baileys'
+import { mkdir } from 'node:fs/promises'
+import pino from 'pino'
+import { Writable } from 'node:stream'
+import { loadAuth } from './auth.ts'
+import type { Auth } from './auth.ts'
+import { isShown, num, previewLine, toMsg } from './convert.ts'
+import type { Account, Msg } from './protocol.ts'
+import { Store } from './store.ts'
+import type { GroupMeta } from './store.ts'
+
+export type SessionHooks = {
+  /** Status, name or phone changed. */
+  changed(): void
+  qr(qr: string): void
+  pairingCode(code: string): void
+  /** First open after a link: the account is ready to keep. */
+  linked(): void
+  /** The phone removed this device, or the QR expired before a link. */
+  ended(reason: 'loggedOut' | 'expired' | 'failed', detail?: string): void
+  chats(): void
+  messages(chat: string, msgs: Msg[], fresh: boolean): void
+  /** New messages from others, live (not history): for desktop notifications. */
+  incoming(chat: string, msgs: WAMessage[]): void
+}
+
+/** WhatsApp Web's current version, asked once per worker life (5 s at most). */
+let versionAsk: Promise<[number, number, number] | undefined> | null = null
+function waVersion(): Promise<[number, number, number] | undefined> {
+  // Baileys does not pass a signal on to fetch: the 5 s limit is a race of our own.
+  versionAsk ??= Promise.race([
+    fetchLatestBaileysVersion()
+      .then((v) => (v.isLatest !== undefined ? (v.version as [number, number, number]) : undefined))
+      // Baileys' own default version is used.
+      .catch(() => undefined),
+    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000).unref())
+  ])
+  return versionAsk
+}
+
+const BACKOFF = [1000, 2000, 5000, 10_000, 30_000, 60_000]
+const GROUP_TTL = 10 * 60_000
+
+export class Session {
+  sock: WASocket | null = null
+  status: Account['status'] = 'closed'
+  syncing = false
+  store: Store
+  private auth: Auth | null = null
+  private stopped = false
+  private failures = 0
+  private retry: NodeJS.Timeout | null = null
+  private pairingAsked = false
+  private wasOpen = false
+  private generation = 0
+
+  constructor(
+    readonly id: string,
+    readonly dir: string,
+    private readonly key: Buffer,
+    private readonly log: (m: string) => void,
+    private readonly hooks: SessionHooks,
+    /** Link with a code typed on the phone instead of a QR. */
+    private readonly pairPhone: string | null = null
+  ) {
+    this.store = new Store(dir, key, log)
+  }
+
+  get me(): string {
+    const id = this.auth?.state.creds.me?.id
+    return id ? jidNormalizedUser(id) : ''
+  }
+
+  get phone(): string {
+    return this.me.split('@')[0]
+  }
+
+  get name(): string {
+    return this.auth?.state.creds.me?.name || this.auth?.state.creds.me?.notify || ''
+  }
+
+  /** The phone's app: the Business app links as smba (Android) or smbi (iPhone). */
+  get kind(): Account['kind'] {
+    const p = this.auth?.state.creds.platform ?? ''
+    return p.startsWith('smb') ? 'business' : 'personal'
+  }
+
+  get registered(): boolean {
+    return !!this.auth?.state.creds.me?.id
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false
+    await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    if (!this.auth) {
+      await this.store.load()
+      this.auth = await loadAuth(this.dir, this.key, this.log)
+    }
+    await this.connect()
+  }
+
+  private logger() {
+    const log = this.log
+    const sink = new Writable({
+      write(chunk, _enc, done) {
+        try {
+          const line = JSON.parse(String(chunk)) as { msg?: string; err?: { message?: string } }
+          log(`whatsapp: ${String(line.msg ?? '').slice(0, 200)}${line.err?.message ? ` (${line.err.message.slice(0, 200)})` : ''}`)
+        } catch {
+          // a line that is not JSON: not ours to show
+        }
+        done()
+      }
+    })
+    return pino({ level: 'error' }, sink)
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped || !this.auth) return
+    const gen = ++this.generation
+    this.setStatus('connecting')
+    const version = await waVersion()
+    if (this.stopped || gen !== this.generation) return
+    const logger = this.logger()
+    const sock = makeWASocket({
+      auth: this.auth.state,
+      browser: Browsers.macOS('Desktop'),
+      logger,
+      ...(version ? { version } : {}),
+      // Stay "offline": the phone keeps showing its own notifications.
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      generateHighQualityLinkPreview: false,
+      shouldIgnoreJid: (jid) => jid === 'status@broadcast' || jid.endsWith('@newsletter'),
+      getMessage: async (key) => {
+        const chat = key.remoteJid ? this.store.canon(key.remoteJid) : null
+        return chat && key.id ? (await this.store.find(chat, key.id))?.message ?? undefined : undefined
+      },
+      cachedGroupMetadata: async (jid) => this.cachedGroup(jid)
+    })
+    this.sock = sock
+    const live = () => this.sock === sock && !this.stopped
+    sock.ev.on('creds.update', () => {
+      this.auth?.saveCreds()
+      if (live()) this.hooks.changed()
+    })
+    sock.ev.on('connection.update', (u) => {
+      if (!live()) return
+      if (u.qr) {
+        if (this.pairPhone) {
+          if (!this.pairingAsked) {
+            this.pairingAsked = true
+            sock
+              .requestPairingCode(this.pairPhone)
+              .then((code) => live() && this.hooks.pairingCode(code))
+              .catch((e) => live() && this.hooks.ended('failed', (e as Error).message))
+          }
+        } else this.hooks.qr(u.qr)
+      }
+      if (u.receivedPendingNotifications !== undefined || u.isNewLogin) this.hooks.changed()
+      if (u.connection === 'open') {
+        this.failures = 0
+        this.setStatus('open')
+        if (!this.wasOpen) {
+          this.wasOpen = true
+          this.hooks.linked()
+        }
+        void this.loadGroups()
+      }
+      if (u.connection === 'close') this.closed(sock, (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode, u.lastDisconnect?.error?.message)
+    })
+    sock.ev.on('messaging-history.set', (h) => void this.history(h).catch((e) => this.log(`history not stored: ${(e as Error).message}`)))
+    sock.ev.on('messaging-history.status', (s) => {
+      if (!live()) return
+      this.syncing = s.status !== 'complete'
+      this.hooks.changed()
+    })
+    sock.ev.on('chats.upsert', (chats) => this.chatsUpsert(chats))
+    sock.ev.on('chats.update', (updates) => this.chatsUpdate(updates))
+    sock.ev.on('chats.delete', (ids) => {
+      for (const id of ids) {
+        const c = this.store.canon(id)
+        delete this.store.meta.chats[c]
+        void this.store.dropChatFile(c)
+      }
+      this.store.touch()
+      this.hooks.chats()
+    })
+    sock.ev.on('contacts.upsert', (cs) => this.contacts(cs))
+    sock.ev.on('contacts.update', (cs) => this.contacts(cs as Contact[]))
+    sock.ev.on('lid-mapping.update', (m) => void this.mapLid(m.lid, m.pn))
+    sock.ev.on('messages.upsert', ({ messages, type }) => void this.upsert(messages, type === 'notify').catch((e) => this.log(`message not stored: ${(e as Error).message}`)))
+    sock.ev.on('messages.update', (updates) => void this.updates(updates).catch((e) => this.log(`update not stored: ${(e as Error).message}`)))
+    sock.ev.on('messages.reaction', (rs) => void this.reactions(rs).catch((e) => this.log(`reaction not stored: ${(e as Error).message}`)))
+    sock.ev.on('messages.delete', (d) => void this.deleted(d))
+    sock.ev.on('groups.update', (gs) => {
+      // Baileys picks a group's recipients from this cache: drop it so it asks again.
+      for (const g of gs) if (g.id) (delete this.store.meta.groups[g.id], this.groupMeta.delete(g.id))
+      for (const g of gs) if (g.id && g.subject) this.store.chat(g.id).name = g.subject
+      this.store.touch()
+      this.hooks.chats()
+    })
+    sock.ev.on('group-participants.update', (g) => {
+      delete this.store.meta.groups[g.id]
+      this.groupMeta.delete(g.id)
+      this.store.touch()
+    })
+  }
+
+  private closed(sock: WASocket, code: number | undefined, message: string | undefined): void {
+    if (this.sock !== sock) return
+    this.sock = null
+    if (this.stopped) return
+    // 405: WhatsApp refused the client version; ask for the current one on the next connect.
+    if (code === 405) versionAsk = null
+    if (code === DisconnectReason.loggedOut) {
+      this.setStatus('loggedOut')
+      this.hooks.ended('loggedOut')
+      return
+    }
+    if (!this.registered && !this.wasOpen) {
+      // Linking: the QRs ran out, or the phone said no.
+      if (code === DisconnectReason.restartRequired) {
+        void this.connect()
+        return
+      }
+      this.setStatus('closed')
+      this.hooks.ended(code === DisconnectReason.timedOut ? 'expired' : 'failed', message)
+      return
+    }
+    if (code === DisconnectReason.connectionReplaced) {
+      // Another program uses this same device link: do not fight over it.
+      this.setStatus('closed')
+      this.log('closed: this device link is in use somewhere else')
+      return
+    }
+    this.setStatus('connecting')
+    const wait = code === DisconnectReason.restartRequired ? 0 : BACKOFF[Math.min(this.failures, BACKOFF.length - 1)]
+    this.failures++
+    this.retry = setTimeout(() => {
+      this.retry = null
+      void this.connect()
+    }, wait)
+  }
+
+  private setStatus(s: Account['status']): void {
+    if (this.status === s) return
+    this.status = s
+    this.hooks.changed()
+  }
+
+  /** Closes the connection; the link stays (start() opens it again). */
+  async stop(): Promise<void> {
+    this.stopped = true
+    if (this.retry) clearTimeout(this.retry)
+    this.retry = null
+    const sock = this.sock
+    this.sock = null
+    sock?.end(undefined)
+    this.setStatus('closed')
+    await Promise.all([this.auth?.flush(), this.store.flush()])
+  }
+
+  /** Unlinks this device on the phone (when connected) and deletes everything kept here. */
+  async remove(): Promise<void> {
+    const sock = this.sock
+    if (sock && this.status === 'open') await sock.logout().catch(() => undefined)
+    this.stopped = true
+    if (this.retry) clearTimeout(this.retry)
+    this.sock = null
+    sock?.end(undefined)
+    this.auth?.cancel()
+    await this.auth?.flush()
+    await this.store.destroy()
+  }
+
+  /** The socket, or an error the panel can show. */
+  ready(): WASocket {
+    if (!this.sock || this.status !== 'open') throw Object.assign(new Error('WhatsApp is not connected for this account. Wait a moment, or check the phone.'), { code: 'unavailable' })
+    return this.sock
+  }
+
+  // ---------- store updates ----------
+
+  /** The chat a message belongs to, as the store keys it; learns LID -> phone on the way. */
+  private chatOf(key: WAMessageKey): string {
+    const remote = key.remoteJid ?? ''
+    if (key.remoteJidAlt && remote.endsWith('@lid') && key.remoteJidAlt.endsWith('@s.whatsapp.net')) void this.mapLid(remote, key.remoteJidAlt)
+    if (key.participant && key.participantAlt) {
+      const [lid, pn] = key.participant.endsWith('@lid') ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant]
+      if (lid.endsWith('@lid') && pn.endsWith('@s.whatsapp.net')) void this.mapLid(lid, pn)
+    }
+    return this.store.canon(key.remoteJidAlt && remote.endsWith('@lid') ? key.remoteJidAlt : remote)
+  }
+
+  private async mapLid(lid: string, pn: string): Promise<void> {
+    if (await this.store.mapLid(lid, pn)) this.hooks.chats()
+  }
+
+  /** Keeps the chat list's line of the newest message. */
+  private async noteLast(chat: string): Promise<void> {
+    const list = await this.store.messages(chat)
+    const m = list[list.length - 1]
+    const meta = this.store.chat(chat)
+    if (!m) {
+      delete meta.last
+      return
+    }
+    const msg = this.msg(chat, m)
+    meta.last = { id: msg.id, fromMe: msg.fromMe, from: msg.from, text: previewLine(msg).slice(0, 200), kind: msg.kind }
+  }
+
+  msg(chat: string, m: WAMessage): Msg {
+    return toMsg(m, this.me, (j) => this.store.canon(j), this.store.meta.transcripts[`${chat}/${m.key.id}`] ?? null)
+  }
+
+  private applyChat(c: Partial<Chat> & { id?: string | null }, absolute: boolean): void {
+    if (!c.id || c.id === 'status@broadcast' || c.id.endsWith('@newsletter')) return
+    const meta = this.store.chat(this.store.canon(c.id))
+    if (c.name) meta.name = c.name
+    if (c.conversationTimestamp) meta.t = Math.max(meta.t, num(c.conversationTimestamp))
+    if (c.unreadCount !== undefined && c.unreadCount !== null) {
+      // From the history sync a count is the count; in an update, more than 0 means "this many more",
+      // 0 "read", -1 "marked as unread" (as Baileys' own store reads them).
+      if (absolute) meta.unread = Math.max(0, c.unreadCount)
+      else if (c.unreadCount > 0) meta.unread += c.unreadCount
+      else if (c.unreadCount === 0) meta.unread = 0
+      else if (c.unreadCount === -1 && meta.unread === 0) meta.unread = 1
+    }
+    if (c.archived !== undefined && c.archived !== null) meta.archived = !!c.archived
+    if ('pinned' in c) meta.pinned = c.pinned ? num(c.pinned) : 0
+    if ('muteEndTime' in c) {
+      const until = c.muteEndTime ? num(c.muteEndTime) : 0
+      // Muted "always" comes as a time far ahead (or -1).
+      meta.muteUntil = until < 0 ? -1 : until > 1e12 ? Math.floor(until / 1000) : until
+    }
+    if (c.readOnly !== undefined && c.readOnly !== null) meta.readOnly = !!c.readOnly
+  }
+
+  private chatsUpsert(chats: Chat[]): void {
+    for (const c of chats) this.applyChat(c, true)
+    this.store.touch()
+    this.hooks.chats()
+  }
+
+  private chatsUpdate(updates: Partial<Chat>[]): void {
+    for (const u of updates) this.applyChat(u, false)
+    this.store.touch()
+    this.hooks.chats()
+  }
+
+  private contacts(cs: Partial<Contact>[]): void {
+    for (const c of cs) {
+      if (!c.id) continue
+      if (c.lid && c.phoneNumber) void this.mapLid(c.lid, c.phoneNumber)
+      else if (c.id.endsWith('@lid') && c.phoneNumber) void this.mapLid(c.id, c.phoneNumber)
+      const id = this.store.canon(c.phoneNumber && c.id.endsWith('@lid') ? c.phoneNumber : c.id)
+      const meta = (this.store.meta.contacts[id] ??= {})
+      if (c.name) meta.name = c.name
+      if (c.notify) meta.notify = c.notify
+      if (c.verifiedName) meta.verified = c.verifiedName
+    }
+    this.store.touch()
+    this.hooks.chats()
+  }
+
+  private async history(h: { chats: Chat[]; contacts: Contact[]; messages: WAMessage[]; lidPnMappings?: { lid: string; pn: string }[] }): Promise<void> {
+    for (const m of h.lidPnMappings ?? []) await this.store.mapLid(m.lid, m.pn)
+    this.contacts(h.contacts)
+    for (const c of h.chats) this.applyChat(c, true)
+    const byChat = new Map<string, WAMessage[]>()
+    for (const m of h.messages) {
+      if (!m.key?.id || !m.key.remoteJid || !isShown(m)) continue
+      const chat = this.chatOf(m.key)
+      if (chat === 'status@broadcast' || chat.endsWith('@newsletter')) continue
+      if (m.pushName && !m.key.fromMe) this.notePush(m)
+      const list = byChat.get(chat) ?? []
+      list.push(m)
+      byChat.set(chat, list)
+    }
+    for (const [chat, list] of byChat) {
+      const meta = this.store.chat(chat)
+      meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))
+      const added = await this.store.add(chat, list)
+      await this.noteLast(chat)
+      if (added.length) this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), false)
+    }
+    this.store.touch()
+    this.hooks.chats()
+  }
+
+  private notePush(m: WAMessage): void {
+    const from = m.key.remoteJid?.endsWith('@g.us') ? m.key.participantAlt || m.key.participant : m.key.remoteJidAlt || m.key.remoteJid
+    if (!from || !m.pushName) return
+    const c = (this.store.meta.contacts[this.store.canon(from)] ??= {})
+    if (c.notify !== m.pushName) {
+      c.notify = m.pushName
+      this.store.touch()
+    }
+  }
+
+  private async upsert(messages: WAMessage[], live: boolean): Promise<void> {
+    const byChat = new Map<string, WAMessage[]>()
+    for (const m of messages) {
+      if (!m.key?.id || !m.key.remoteJid) continue
+      const chat = this.chatOf(m.key)
+      if (chat === 'status@broadcast' || chat.endsWith('@newsletter')) continue
+      if (m.pushName && !m.key.fromMe) this.notePush(m)
+      if (!isShown(m)) continue
+      const list = byChat.get(chat) ?? []
+      list.push(m)
+      byChat.set(chat, list)
+    }
+    for (const [chat, list] of byChat) {
+      const meta = this.store.chat(chat)
+      meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))
+      // My own message from another device means I read the chat there.
+      if (list.some((m) => m.key.fromMe)) meta.unread = 0
+      const added = await this.store.add(chat, list)
+      await this.noteLast(chat)
+      if (!added.length) continue
+      this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), live)
+      const theirs = added.filter((m) => !m.key.fromMe && !m.messageStubType)
+      if (live && theirs.length) this.hooks.incoming(chat, theirs)
+    }
+    if (byChat.size) {
+      this.store.touch()
+      this.hooks.chats()
+    }
+  }
+
+  private async updates(updates: { key: WAMessageKey; update: Partial<WAMessage> }[]): Promise<void> {
+    const changed = new Map<string, Msg[]>()
+    for (const { key, update } of updates) {
+      if (!key.id || !key.remoteJid) continue
+      const chat = this.chatOf(key)
+      const out = await this.store.update(chat, key.id, (m) => {
+        const next: WAMessage = { ...m }
+        if (update.status !== undefined && update.status !== null) next.status = Math.max(m.status ?? 0, update.status)
+        if (update.messageStubType) {
+          next.messageStubType = update.messageStubType
+          next.message = null
+        } else if (update.message) {
+          const edited = normalizeMessageContent(update.message)
+          if (edited && getContentType(edited)) {
+            next.message = edited
+            ;(next as WAMessage & { edited?: boolean }).edited = true
+          }
+        }
+        if (update.pollUpdates) next.pollUpdates = update.pollUpdates
+        return next
+      })
+      if (out) changed.set(chat, [...(changed.get(chat) ?? []), this.msg(chat, out)])
+    }
+    for (const [chat, msgs] of changed) {
+      await this.noteLast(chat)
+      this.hooks.messages(chat, msgs, false)
+    }
+    if (changed.size) {
+      this.store.touch()
+      this.hooks.chats()
+    }
+  }
+
+  private async reactions(rs: { key: WAMessageKey; reaction: WAMessage['reactions'] extends (infer R)[] | null | undefined ? R : never }[]): Promise<void> {
+    const changed = new Map<string, Msg[]>()
+    for (const { key, reaction } of rs) {
+      if (!key.id || !key.remoteJid) continue
+      const chat = this.chatOf(key)
+      const out = await this.store.update(chat, key.id, (m) => {
+        const next = { ...m, reactions: [...(m.reactions ?? [])] }
+        updateMessageWithReaction(next, reaction)
+        return next
+      })
+      if (out) changed.set(chat, [...(changed.get(chat) ?? []), this.msg(chat, out)])
+    }
+    for (const [chat, msgs] of changed) this.hooks.messages(chat, msgs, false)
+  }
+
+  private async deleted(d: { keys: WAMessageKey[] } | { jid: string; all: true }): Promise<void> {
+    if ('all' in d) {
+      const chat = this.store.canon(d.jid)
+      await this.store.dropChatFile(chat)
+      this.hooks.chats()
+      return
+    }
+    // "Delete for me" on another device: the message goes here too.
+    const changed = new Map<string, Msg[]>()
+    for (const key of d.keys) {
+      if (!key.id || !key.remoteJid) continue
+      const chat = this.chatOf(key)
+      const out = await this.store.update(chat, key.id, (m) => ({ ...m, message: null, messageStubType: WAMessageStubType.REVOKE }))
+      if (out) changed.set(chat, [...(changed.get(chat) ?? []), this.msg(chat, out)])
+    }
+    for (const [chat, msgs] of changed) this.hooks.messages(chat, msgs, false)
+  }
+
+  // ---------- groups ----------
+
+  private toGroupMeta(g: GroupMetadata): GroupMeta {
+    return {
+      subject: g.subject ?? '',
+      desc: g.desc ?? '',
+      owner: g.ownerPn || g.owner ? this.store.canon(g.ownerPn || g.owner || '') : null,
+      created: g.creation ?? null,
+      participants: (g.participants ?? []).map((p) => ({ id: this.store.canon(p.phoneNumber || p.id), admin: !!p.admin })),
+      announce: !!g.announce,
+      at: Date.now()
+    }
+  }
+
+  private groupMeta = new Map<string, GroupMetadata>()
+
+  private async cachedGroup(jid: string): Promise<GroupMetadata | undefined> {
+    return this.groupMeta.get(jid)
+  }
+
+  /** Names and members of every group, once per connection. */
+  private async loadGroups(): Promise<void> {
+    const sock = this.sock
+    if (!sock) return
+    try {
+      const all = await sock.groupFetchAllParticipating()
+      for (const g of Object.values(all)) {
+        this.groupMeta.set(g.id, g)
+        for (const p of g.participants ?? []) if (p.id?.endsWith('@lid') && p.phoneNumber) await this.store.mapLid(p.id, p.phoneNumber)
+        this.store.meta.groups[g.id] = this.toGroupMeta(g)
+        const c = this.store.chat(g.id)
+        c.name = g.subject
+        const mine = (g.participants ?? []).find((p) => this.store.canon(p.phoneNumber || p.id) === this.me || p.id === this.auth?.state.creds.me?.lid?.replace(/:\d+@/, '@'))
+        c.readOnly = !!g.announce && !mine?.admin
+      }
+      this.store.touch()
+      this.hooks.chats()
+    } catch (e) {
+      this.log(`groups not loaded: ${(e as Error).message}`)
+    }
+  }
+
+  async group(jid: string): Promise<GroupMeta> {
+    const known = this.store.meta.groups[jid]
+    if (known && Date.now() - known.at < GROUP_TTL) return known
+    const g = await this.ready().groupMetadata(jid)
+    this.groupMeta.set(jid, g)
+    this.store.meta.groups[jid] = this.toGroupMeta(g)
+    this.store.touch()
+    return this.store.meta.groups[jid]
+  }
+
+  // ---------- actions ----------
+
+  /** The jid to send to: the chat id, a group, or a phone jid. */
+  async send(chat: string, content: AnyMessageContent, quotedId?: string): Promise<Msg> {
+    chat = this.store.canon(chat)
+    const sock = this.ready()
+    const quoted = quotedId ? await this.store.find(chat, quotedId) : undefined
+    const sent = await sock.sendMessage(chat, content, quoted ? { quoted } : {})
+    if (!sent) throw new Error('WhatsApp did not take the message')
+    await this.store.add(chat, [sent])
+    await this.noteLast(chat)
+    const meta = this.store.chat(chat)
+    meta.t = Math.max(meta.t, num(sent.messageTimestamp))
+    meta.unread = 0
+    this.store.touch()
+    this.hooks.chats()
+    return this.msg(chat, sent)
+  }
+
+  async keyOf(chat: string, id: string): Promise<WAMessage> {
+    const m = await this.store.find(this.store.canon(chat), id)
+    if (!m) throw Object.assign(new Error('That message is no longer here.'), { code: 'not_found' })
+    return m
+  }
+
+  async markRead(chat: string): Promise<void> {
+    const meta = this.store.chat(chat)
+    const list = await this.store.messages(chat)
+    const unreadTheirs = list.filter((m) => !m.key.fromMe && !m.messageStubType).slice(-Math.max(meta.unread, 1))
+    const had = meta.unread
+    meta.unread = 0
+    this.store.touch()
+    this.hooks.chats()
+    const sock = this.sock
+    if (!sock || this.status !== 'open' || !had) return
+    if (unreadTheirs.length) await sock.readMessages(unreadTheirs.map((m) => m.key)).catch((e) => this.log(`read receipt failed: ${(e as Error).message}`))
+    const last = list[list.length - 1]
+    if (last) await sock.chatModify({ markRead: true, lastMessages: [{ key: last.key, messageTimestamp: last.messageTimestamp }] }, chat).catch((e) => this.log(`mark read on phone failed: ${(e as Error).message}`))
+  }
+
+  /** Asks the phone for older messages of a chat; they arrive through the history event. */
+  async askOlder(chat: string): Promise<boolean> {
+    const sock = this.sock
+    const list = await this.store.messages(chat)
+    const oldest = list[0]
+    if (!sock || this.status !== 'open' || !oldest) return false
+    await sock.fetchMessageHistory(50, oldest.key, oldest.messageTimestamp ?? 0)
+    return true
+  }
+
+  async download(m: WAMessage): Promise<Buffer> {
+    const sock = this.ready()
+    return downloadMediaMessage(m, 'buffer', {}, { logger: this.logger(), reuploadRequest: (msg) => sock.updateMediaMessage(msg) })
+  }
+
+  async avatar(jid: string): Promise<string | null> {
+    const sock = this.sock
+    if (!sock || this.status !== 'open') return null
+    return (await sock.profilePictureUrl(jid, 'preview').catch(() => undefined)) ?? null
+  }
+}

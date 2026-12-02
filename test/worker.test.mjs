@@ -1,0 +1,190 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { WAMessageStubType, proto } from 'baileys'
+import { isShown, previewLine, toMsg } from '../src/convert.ts'
+import { Store } from '../src/store.ts'
+import { loadAuth } from '../src/auth.ts'
+import { Debounced, newKey, open, seal } from '../src/vault.ts'
+import { qrMatrix } from '../src/worker.ts'
+
+const ME = '15550000001@s.whatsapp.net'
+const ROBIN = '15550000002@s.whatsapp.net'
+const GROUP = '120363000000000001@g.us'
+const canon = (j) => j.replace(/:\d+@/, '@')
+const wa = (id, message, x = {}) => ({ key: { remoteJid: ROBIN, fromMe: false, id }, messageTimestamp: 1_700_000_000, message, ...x })
+
+test('text, captions, quotes, mentions, reactions', () => {
+  const quoted = wa('q1', {
+    extendedTextMessage: {
+      text: 'yes @15550000001',
+      contextInfo: { stanzaId: 'orig', participant: ME, quotedMessage: { conversation: 'are you in?' }, mentionedJid: [ME], isForwarded: true }
+    }
+  })
+  quoted.reactions = [{ key: { fromMe: true, remoteJid: ROBIN }, text: '👍' }, { key: { fromMe: false, remoteJid: ROBIN, participant: ROBIN }, text: '👍' }]
+  const m = toMsg(quoted, ME, canon)
+  assert.equal(m.kind, 'text')
+  assert.equal(m.text, 'yes @15550000001')
+  assert.deepEqual(m.quoted, { id: 'orig', from: ME, text: 'are you in?', kind: 'text' })
+  assert.deepEqual(m.mentions, [ME])
+  assert.equal(m.forwarded, true)
+  assert.equal(m.from, ROBIN)
+  assert.deepEqual(m.reactions, [{ emoji: '👍', count: 2, mine: true, from: [ME, ROBIN] }])
+  assert.equal(m.status, null)
+})
+
+test('media kinds', () => {
+  const img = toMsg(wa('i', { imageMessage: { caption: 'look', mimetype: 'image/jpeg', fileLength: 1234, width: 10, height: 20, jpegThumbnail: Buffer.from([1, 2, 3]) } }), ME, canon)
+  assert.equal(img.kind, 'image')
+  assert.equal(img.text, 'look')
+  assert.equal(img.media.size, 1234)
+  assert.equal(img.thumb, 'data:image/jpeg;base64,AQID')
+  const voice = toMsg(wa('v', { audioMessage: { ptt: true, seconds: 7, mimetype: 'audio/ogg; codecs=opus' } }), ME, canon)
+  assert.equal(voice.kind, 'voice')
+  assert.equal(voice.media.seconds, 7)
+  const doc = toMsg(wa('d', { documentWithCaptionMessage: { message: { documentMessage: { fileName: 'plan.pdf', mimetype: 'application/pdf', caption: 'the plan' } } } }), ME, canon)
+  assert.equal(doc.kind, 'document')
+  assert.equal(doc.media.name, 'plan.pdf')
+  assert.equal(doc.text, 'the plan')
+  assert.equal(previewLine(doc), '📄 plan.pdf')
+  const gif = toMsg(wa('g', { videoMessage: { gifPlayback: true } }), ME, canon)
+  assert.equal(gif.kind, 'gif')
+  const poll = toMsg(wa('p', { pollCreationMessageV3: { name: 'Lunch?', options: [{ optionName: 'Pizza' }, { optionName: 'Sushi' }] } }), ME, canon)
+  assert.deepEqual(poll.poll, { name: 'Lunch?', options: ['Pizza', 'Sushi'] })
+  const loc = toMsg(wa('l', { locationMessage: { degreesLatitude: 45.1, degreesLongitude: 9.2, name: 'Office' } }), ME, canon)
+  assert.deepEqual(loc.location, { lat: 45.1, lng: 9.2, name: 'Office' })
+  assert.equal(previewLine(voice), '🎤 Voice message')
+  assert.equal(previewLine(img), '📷 Photo: look')
+})
+
+test('group sender, my status, edits, deletions, system lines', () => {
+  const g = toMsg({ key: { remoteJid: GROUP, fromMe: false, id: 'x', participant: '999@lid', participantAlt: ROBIN }, messageTimestamp: 1, message: { conversation: 'hi' } }, ME, canon)
+  assert.equal(g.from, ROBIN)
+  const mine = toMsg({ key: { remoteJid: ROBIN, fromMe: true, id: 'y' }, messageTimestamp: 1, status: 4, message: { conversation: 'ok' } }, ME, canon)
+  assert.equal(mine.status, 'read')
+  assert.equal(mine.from, ME)
+  const edited = toMsg({ ...wa('e', { conversation: 'new text' }), edited: true }, ME, canon)
+  assert.equal(edited.edited, true)
+  const gone = toMsg({ ...wa('z', null), messageStubType: WAMessageStubType.REVOKE }, ME, canon)
+  assert.equal(gone.kind, 'deleted')
+  const added = toMsg(
+    { key: { remoteJid: GROUP, fromMe: false, id: 's', participant: ROBIN }, messageTimestamp: 1, messageStubType: WAMessageStubType.GROUP_PARTICIPANT_ADD, messageStubParameters: [ME] },
+    ME,
+    canon
+  )
+  assert.equal(added.kind, 'system')
+  assert.equal(added.text, '@15550000002 added @15550000001')
+  assert.deepEqual(added.mentions, [ROBIN, ME])
+})
+
+test('what is shown', () => {
+  assert.equal(isShown(wa('a', { conversation: 'x' })), true)
+  assert.equal(isShown(wa('b', { reactionMessage: { text: '👍' } })), false)
+  assert.equal(isShown(wa('c', { protocolMessage: { type: 0 } })), false)
+  assert.equal(isShown(wa('d', { senderKeyDistributionMessage: {}, messageContextInfo: {} })), false)
+  assert.equal(isShown({ ...wa('e', null), messageStubType: WAMessageStubType.GROUP_CHANGE_SUBJECT }), true)
+  assert.equal(isShown({ ...wa('f', null), messageStubType: WAMessageStubType.CIPHERTEXT }), false)
+})
+
+test('sealed files: round trip, wrong key, tamper', () => {
+  const key = Buffer.from(newKey(), 'base64')
+  const box = seal(key, 'secret text')
+  assert.equal(open(key, box), 'secret text')
+  assert.ok(!box.includes(Buffer.from('secret')))
+  assert.throws(() => open(Buffer.from(newKey(), 'base64'), box))
+  box[box.length - 1] ^= 1
+  assert.throws(() => open(key, box))
+})
+
+test('store: order, cap, LID merge, persistence, destroy', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wa-store-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const logs = []
+  const s = new Store(dir, key, (m) => logs.push(m))
+  await s.load()
+  const LID = '777@lid'
+  await s.add(LID, [wa('b', { conversation: 'two' }, { messageTimestamp: 2 }), wa('a', { conversation: 'one' }, { messageTimestamp: 1 })])
+  s.chat(LID).unread = 2
+  // Same id again keeps what the stored copy learned.
+  await s.update(LID, 'a', (m) => ({ ...m, reactions: [{ text: '❤️', key: { fromMe: true } }] }))
+  await s.add(LID, [wa('a', { conversation: 'one' }, { messageTimestamp: 1 })])
+  assert.equal((await s.find(LID, 'a')).reactions.length, 1)
+  assert.deepEqual((await s.messages(LID)).map((m) => m.key.id), ['a', 'b'])
+  // The LID turns out to be Robin: the chat moves to the phone jid.
+  assert.equal(await s.mapLid(LID, ROBIN), true)
+  assert.equal(s.canon(LID), ROBIN)
+  assert.equal(s.canon('15550000002:3@s.whatsapp.net'), ROBIN)
+  assert.equal(s.meta.chats[LID], undefined)
+  assert.equal(s.meta.chats[ROBIN].unread, 2)
+  assert.deepEqual((await s.messages(ROBIN)).map((m) => m.key.id), ['a', 'b'])
+  s.meta.transcripts[`${ROBIN}/a`] = 'hello'
+  s.touch()
+  await s.flush()
+  // Nothing readable on disk.
+  for (const f of await readdir(dir, { recursive: true })) {
+    if (!f.endsWith('.enc')) continue
+    const raw = await readFile(join(dir, f))
+    assert.ok(!raw.includes(Buffer.from('two')) && !raw.includes(Buffer.from('15550000002')), `${f} is not sealed`)
+  }
+  const again = new Store(dir, key, () => undefined)
+  await again.load()
+  assert.equal(again.meta.transcripts[`${ROBIN}/a`], 'hello')
+  assert.deepEqual((await again.messages(ROBIN)).map((m) => m.key.id), ['a', 'b'])
+  // Keeps only the newest PER_CHAT messages.
+  const many = Array.from({ length: 1010 }, (_, i) => wa(`n${i}`, { conversation: String(i) }, { messageTimestamp: 100 + i }))
+  const added = await again.add(GROUP, many)
+  // The ten cut at once are not reported as added.
+  assert.equal(added.length, 1000)
+  assert.equal(added[0].key.id, 'n10')
+  const kept = await again.messages(GROUP)
+  assert.equal(kept.length, 1000)
+  assert.equal(kept[0].key.id, 'n10')
+  await again.destroy()
+  await assert.rejects(readdir(dir))
+  assert.deepEqual(logs, [])
+})
+
+test('auth: keys survive a restart, app-state keys come back as protos', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wa-auth-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const a = await loadAuth(dir, key, () => undefined)
+  a.state.creds.me = { id: '15550000001:2@s.whatsapp.net', name: 'Sam' }
+  a.saveCreds()
+  await a.state.keys.set({ 'pre-key': { 1: { public: Buffer.from([1]), private: Buffer.from([2]) } }, 'app-state-sync-key': { k1: { keyData: Buffer.from([9]) } } })
+  await a.state.keys.set({ 'pre-key': { 2: { public: Buffer.from([3]), private: Buffer.from([4]) } } })
+  await a.state.keys.set({ 'pre-key': { 2: null } })
+  await a.flush()
+  const b = await loadAuth(dir, key, () => undefined)
+  assert.equal(b.state.creds.me.name, 'Sam')
+  const pre = await b.state.keys.get('pre-key', ['1', '2'])
+  assert.deepEqual(Object.keys(pre), ['1'])
+  assert.ok(Buffer.isBuffer(pre['1'].private) || pre['1'].private instanceof Uint8Array)
+  const app = await b.state.keys.get('app-state-sync-key', ['k1'])
+  assert.ok(app.k1 instanceof proto.Message.AppStateSyncKeyData)
+  await assert.rejects(loadAuth(dir, Buffer.from(newKey(), 'base64'), () => undefined))
+  await rm(dir, { recursive: true })
+})
+
+test('debounced writes: one write per burst, cancel drops it', async () => {
+  let writes = 0
+  const d = new Debounced(async () => void writes++, 20, () => undefined)
+  d.mark()
+  d.mark()
+  d.mark()
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(writes, 1)
+  d.mark()
+  d.cancel()
+  await d.flush()
+  assert.equal(writes, 1)
+})
+
+test('QR matrix', () => {
+  const q = qrMatrix('2@abc,def,ghi')
+  assert.ok(q.size >= 21)
+  assert.equal(Buffer.from(q.bits, 'base64').length, Math.ceil((q.size * q.size) / 8))
+  // The top-left finder: dark corner.
+  assert.equal(Buffer.from(q.bits, 'base64')[0] >> 7, 1)
+})

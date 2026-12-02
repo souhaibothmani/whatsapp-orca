@@ -1,0 +1,1961 @@
+// The WhatsApp panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's worker
+// (`orca.plugin.request` / `orca.plugin.on`), which holds the WhatsApp connections.
+// Screens: Link (QR or code) -> Chats -> Chat (with group info), and Search.
+import {
+  QUICK_REACTIONS,
+  blocks,
+  clock,
+  colorOf,
+  dayLabel,
+  duration,
+  ext,
+  fileSize,
+  filterChats,
+  initials,
+  isNewDay,
+  listTime,
+  mentionMatches,
+  merge,
+  nameOf,
+  namedLine,
+  qrReader,
+  safeUrl,
+  searchEmoji,
+  startsGroup,
+  userPart
+} from './logic.js'
+
+const orca = window.orca
+const root = document.getElementById('root')
+root.tabIndex = -1
+const request = (name, input, options) => orca.plugin.request(name, input, options)
+const LONG = { timeoutMs: 120_000 }
+const NAV_KEY = 'whatsapp.nav'
+/** Files go to the worker in pieces: Orca caps a panel request at 66,560 bytes. */
+const CHUNK_BYTES = 45 * 1024
+const UPLOAD_MAX = 64 * 1024 * 1024
+/** Pictures and stickers up to this size load by themselves, as in WhatsApp. */
+const AUTO_BYTES = 4 * 1024 * 1024
+const MEDIA_KEEP = 150 * 1024 * 1024
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd' : 'Ctrl'
+const EDIT_WINDOW = 15 * 60
+/** Text a request can carry inside Orca's 66,560-byte cap, with room for the rest. */
+const TEXT_MAX_BYTES = 60_000
+const tooLong = (text) => new TextEncoder().encode(text).length > TEXT_MAX_BYTES
+
+// ---------- icons (lucide paths, inline: the frame has no network) ----------
+
+const ICONS = {
+  back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  send: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/>',
+  reply: '<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  text: '<path d="M17 6.1H3"/><path d="M21 12.1H3"/><path d="M15.1 18H3"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  mute: '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  map: '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
+  archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  checks: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  phone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+  qr: '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
+  forward: '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  poll: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>'
+}
+
+function icon(name, cls) {
+  const span = document.createElement('span')
+  span.innerHTML = `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${ICONS[name]}</svg>`
+  return span.firstChild
+}
+
+/**
+ * h('div', { class, key, keep, onclick, ...attrs }, ...children). `key` lets render() keep focus;
+ * `keep` (with a key) keeps the very same element across renders on the same screen: a text field
+ * keeps its caret and undo history, a player keeps playing.
+ */
+function h(tag, props, ...children) {
+  const el = document.createElement(tag)
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue
+    if (k === 'class') el.className = v
+    else if (k === 'key') el.dataset.k = v
+    else if (k === 'keep') el.dataset.keep = ''
+    else if (k === 'tip') el.dataset.tip = v
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+    else if (k === 'value') el.value = v
+    else if (k === 'disabled') el.disabled = true
+    else if (k === 'checked') el.checked = true
+    else el.setAttribute(k, v === true ? '' : v)
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue
+    el.append(typeof c === 'string' ? document.createTextNode(c) : c)
+  }
+  return el
+}
+
+function iconButton(name, label, onclick, opts = {}) {
+  return h('button', { class: `icon-btn${opts.cls ? ` ${opts.cls}` : ''}`, 'aria-label': label, tip: label, key: opts.key, disabled: opts.disabled, onclick }, icon(name))
+}
+
+// ---------- state ----------
+
+function loadNav() {
+  try {
+    const nav = JSON.parse(localStorage.getItem(NAV_KEY) || 'null')
+    if (nav && typeof nav.acct === 'string') return { screen: nav.chat ? 'chat' : 'home', acct: nav.acct, chat: nav.chat ?? null }
+  } catch {}
+  return { screen: 'home', acct: null, chat: null }
+}
+
+const S = {
+  /** null until accounts.list answers. */
+  accounts: null,
+  nav: loadNav(),
+  chats: null,
+  names: {},
+  me: '',
+  query: '',
+  filter: 'all',
+  archived: false,
+  chat: null,
+  drafts: new Map(),
+  replyTo: null,
+  editing: null,
+  attach: [],
+  picked: [],
+  sending: false,
+  error: null,
+  menu: false,
+  renaming: null,
+  emojiFor: null,
+  emojiQuery: '',
+  mention: null,
+  link: null,
+  group: null,
+  groupInfo: null,
+  search: null,
+  lightbox: null,
+  confirm: null,
+  media: new Map(),
+  stt: new Map(),
+  avatars: new Map(),
+  highlight: null,
+  scroll: null,
+  newChat: null
+}
+
+function saveNav() {
+  try {
+    localStorage.setItem(NAV_KEY, JSON.stringify({ acct: S.nav.acct, chat: S.nav.screen === 'chat' ? S.nav.chat : null }))
+  } catch {}
+}
+
+const account = () => S.accounts?.find((a) => a.id === S.nav.acct) ?? null
+const chatRow = (id) => S.chats?.find((c) => c.id === id) ?? null
+const isGroup = (jid) => String(jid).endsWith('@g.us')
+const N = (jid) => (jid === S.me ? 'You' : nameOf(S.names, jid))
+
+function go(nav) {
+  const before = `${S.nav.acct}/${S.nav.chat}`
+  S.nav = { ...S.nav, ...nav }
+  if (`${S.nav.acct}/${S.nav.chat}` !== before) {
+    if (S.chat) S.drafts.set(S.chat.id, draftText())
+    S.replyTo = null
+    S.editing = null
+    S.attach = []
+    S.picked = []
+    S.mention = null
+    S.emojiFor = null
+    S.group = null
+    S.highlight = null
+  }
+  S.error = null
+  S.menu = false
+  saveNav()
+  render()
+  void sendFocus()
+}
+
+function fail(e) {
+  S.error = e?.message || String(e)
+  render()
+}
+
+// ---------- accounts and link ----------
+
+async function loadAccounts() {
+  try {
+    const { accounts } = await request('accounts.list')
+    setAccounts(accounts)
+  } catch (e) {
+    S.accounts = []
+    fail(e)
+  }
+}
+
+function setAccounts(accounts) {
+  S.accounts = accounts
+  if (!accounts.some((a) => a.id === S.nav.acct)) {
+    const first = accounts[0]
+    S.nav = { screen: first ? 'home' : 'home', acct: first?.id ?? null, chat: null }
+    S.chats = null
+    saveNav()
+  }
+  if (S.nav.acct && S.chats === null) void loadChats()
+  render()
+}
+
+async function startLink(phone) {
+  S.link = { linkId: null, status: 'starting', qr: null, code: null, error: null, phoneMode: !!phone, phone: phone ?? S.link?.phone ?? '' }
+  render()
+  try {
+    const { linkId } = await request('link.start', phone ? { phone } : {})
+    if (S.link) S.link.linkId = linkId
+    render()
+  } catch (e) {
+    if (S.link) {
+      S.link.status = 'failed'
+      S.link.error = e.message
+    }
+    render()
+  }
+}
+
+function cancelLink() {
+  const id = S.link?.linkId
+  S.link = null
+  if (id) void request('link.cancel', { linkId: id }).catch(() => undefined)
+  go({ screen: 'home' })
+}
+
+function qrCanvas(qr) {
+  const scale = 5
+  const quiet = 4
+  const size = (qr.size + quiet * 2) * scale
+  const c = h('canvas', { class: 'qr', width: size, height: size, 'aria-label': 'QR code to link WhatsApp' })
+  const g = c.getContext('2d')
+  g.fillStyle = '#ffffff'
+  g.fillRect(0, 0, size, size)
+  g.fillStyle = '#111111'
+  const dark = qrReader(qr)
+  for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) if (dark(x, y)) g.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale)
+  return c
+}
+
+function linkScreen() {
+  const L = S.link
+  const back = S.accounts?.length ? iconButton('back', 'Back', cancelLink) : null
+  const steps = L?.phoneMode
+    ? ['Open WhatsApp or WhatsApp Business on your phone.', 'Go to Settings → Linked devices → Link a device.', 'Tap “Link with phone number instead” and type this code.']
+    : ['Open WhatsApp or WhatsApp Business on your phone.', 'Go to Settings → Linked devices → Link a device.', 'Point the phone at this code.']
+  let main
+  if (!L) {
+    main = h(
+      'div',
+      { class: 'link-start' },
+      h('p', {}, 'Link a WhatsApp account to this panel, as WhatsApp Web does. Your phone stays the main device.'),
+      h('button', { class: 'primary', key: 'link-qr', onclick: () => startLink() }, icon('qr'), 'Link with QR code'),
+      h(
+        'form',
+        {
+          class: 'link-phone',
+          onsubmit: (e) => {
+            e.preventDefault()
+            const v = root.querySelector('[data-k="link-phone"]').value.replace(/\D/g, '')
+            if (v.length < 8) return fail(new Error('Type the number with its country code, for example 39 333 1234567.'))
+            void startLink(v)
+          }
+        },
+        h('input', { class: 'field', key: 'link-phone', keep: true, inputmode: 'tel', placeholder: 'Phone number with country code', 'aria-label': 'Phone number with country code' }),
+        h('button', { class: 'secondary', type: 'submit' }, 'Link with code')
+      ),
+      h('p', { class: 'muted small' }, 'This uses WhatsApp Web’s own protocol through an unofficial library. WhatsApp does not allow third-party clients and can, rarely, block a number that uses one.')
+    )
+  } else {
+    const status =
+      L.status === 'expired'
+        ? 'The code expired.'
+        : L.status === 'failed'
+          ? `Linking failed${L.error ? `: ${L.error}` : '.'}`
+          : L.status === 'linked'
+            ? 'Linked. Loading your chats…'
+            : L.qr || L.code
+              ? null
+              : 'Asking WhatsApp for a code…'
+    main = h(
+      'div',
+      { class: 'link-wait' },
+      h('ol', { class: 'steps' }, steps.map((s) => h('li', {}, s))),
+      L.phoneMode && L.code ? h('div', { class: 'pair-code', 'aria-label': 'Code to type on the phone' }, `${L.code.slice(0, 4)}-${L.code.slice(4)}`) : null,
+      !L.phoneMode && L.qr && L.status === 'waiting' ? qrCanvas(L.qr) : null,
+      status ? h('p', { class: L.status === 'failed' ? 'error-text' : 'muted', role: 'status' }, status) : null,
+      L.status === 'expired' || L.status === 'failed'
+        ? h('button', { class: 'primary', onclick: () => startLink(L.phoneMode ? L.phone : undefined) }, 'Try again')
+        : null,
+      h(
+        'button',
+        {
+          class: 'link-btn',
+          onclick: () => {
+            const id = S.link?.linkId
+            S.link = null
+            if (id) void request('link.cancel', { linkId: id }).catch(() => undefined)
+            render()
+          }
+        },
+        L.phoneMode ? 'Use a QR code instead' : 'Use a phone number instead'
+      )
+    )
+  }
+  return page(h('div', { class: 'head' }, back, h('div', { class: 'head-title' }, 'Link WhatsApp')), main)
+}
+
+// ---------- chats ----------
+
+let chatsSeq = 0
+async function loadChats() {
+  const acct = S.nav.acct
+  if (!acct) return
+  const seq = ++chatsSeq
+  try {
+    const r = await request('chats.list', { acct })
+    if (seq !== chatsSeq || acct !== S.nav.acct) return
+    S.chats = r.chats
+    S.names = { ...S.names, ...r.names }
+    S.me = r.me
+    render()
+    wantAvatars(r.chats.slice(0, 40).map((c) => c.id))
+  } catch (e) {
+    if (seq === chatsSeq) fail(e)
+  }
+}
+
+let chatsTimer = null
+function chatsLater() {
+  clearTimeout(chatsTimer)
+  chatsTimer = setTimeout(() => void loadChats(), 300)
+}
+
+function avatar(jid, name, size = 'md') {
+  const data = S.avatars.get(`${S.nav.acct}/${jid}`)
+  if (typeof data === 'string' && data.startsWith('data:')) return h('img', { class: `avatar ${size}`, src: data, alt: '' })
+  const label = name ?? N(jid)
+  const unnamed = !label || label.startsWith('+') || label === 'Unknown'
+  return h('span', { class: `avatar ${size}`, style: `background:${colorOf(jid)}`, 'aria-hidden': 'true' }, isGroup(jid) ? icon('users') : unnamed ? icon('user') : initials(label))
+}
+
+const avatarQueue = new Set()
+let avatarTimer = null
+function wantAvatars(ids) {
+  for (const id of ids) {
+    const k = `${S.nav.acct}/${id}`
+    if (!S.avatars.has(k)) avatarQueue.add(id)
+  }
+  clearTimeout(avatarTimer)
+  avatarTimer = setTimeout(async () => {
+    const acct = S.nav.acct
+    const ids = [...avatarQueue].slice(0, 30)
+    for (const id of ids) {
+      avatarQueue.delete(id)
+      S.avatars.set(`${acct}/${id}`, 'loading')
+    }
+    if (!ids.length || !acct) return
+    try {
+      const got = await request('avatars.get', { acct, ids }, LONG)
+      for (const [id, data] of Object.entries(got)) S.avatars.set(`${acct}/${id}`, data)
+      render()
+    } catch {
+      for (const id of ids) S.avatars.delete(`${acct}/${id}`)
+    }
+    if (avatarQueue.size) wantAvatars([])
+  }, 150)
+}
+
+function statusDot(a) {
+  const label = { open: 'Connected', connecting: 'Connecting', closed: 'Not connected', loggedOut: 'Unlinked on the phone' }[a.status]
+  return h('span', { class: `dot ${a.status}`, 'aria-label': label, tip: label })
+}
+
+function accountMenu() {
+  if (!S.menu) return null
+  return h(
+    'div',
+    { class: 'popover menu', role: 'menu', onclick: (e) => e.stopPropagation() },
+    S.accounts.map((a) =>
+      h(
+        'div',
+        { class: `menu-row${a.id === S.nav.acct ? ' on' : ''}` },
+        S.renaming === a.id
+          ? h('input', {
+              class: 'field small',
+              key: `rename-${a.id}`,
+              value: a.label,
+              'aria-label': 'Account name',
+              onkeydown: async (e) => {
+                if (e.key === 'Escape') return (S.renaming = null), render()
+                if (e.key !== 'Enter') return
+                const label = e.target.value.trim()
+                S.renaming = null
+                if (label) await request('account.rename', { id: a.id, label }).catch(fail)
+                render()
+              }
+            })
+          : h(
+              'button',
+              { class: 'menu-main', role: 'menuitem', onclick: () => ((S.chats = null), go({ acct: a.id, screen: 'home', chat: null }), loadChats()) },
+              statusDot(a),
+              h('span', { class: 'menu-label' }, a.label, h('span', { class: 'muted small' }, a.phone ? ` +${a.phone}` : ''))
+            ),
+        iconButton('edit', 'Rename', () => ((S.renaming = a.id), render(), root.querySelector(`[data-k="rename-${a.id}"]`)?.select())),
+        iconButton('trash', 'Unlink and remove', () => {
+          S.menu = false
+          S.confirm = {
+            text:
+              a.status === 'open'
+                ? `Unlink “${a.label}”? This device leaves the phone's linked devices, and its messages kept here are deleted.`
+                : `Remove “${a.label}”? Its messages kept here are deleted. It is not connected now, so also remove it on the phone: Settings → Linked devices.`,
+            label: 'Unlink',
+            action: () => request('account.remove', { id: a.id })
+          }
+          render()
+        })
+      )
+    ),
+    h('button', { class: 'menu-row menu-main add', role: 'menuitem', onclick: () => ((S.menu = false), (S.link = null), go({ screen: 'link' })) }, icon('plus'), 'Link another account')
+  )
+}
+
+function homeScreen() {
+  const a = account()
+  const head = h(
+    'div',
+    { class: 'head' },
+    h(
+      'button',
+      { class: 'switcher', 'aria-haspopup': 'menu', 'aria-expanded': S.menu ? 'true' : 'false', onclick: (e) => (e.stopPropagation(), (S.menu = !S.menu), render()) },
+      a ? statusDot(a) : null,
+      h('span', { class: 'switcher-name' }, a?.label ?? 'WhatsApp'),
+      icon('chevron')
+    ),
+    h('span', { class: 'grow' }),
+    iconButton('search', `Search messages (${MOD}+F)`, openSearch),
+    iconButton('edit', 'New chat', () => ((S.newChat = { phone: '' }), render(), root.querySelector('[data-k="new-chat"]')?.focus())),
+    accountMenu()
+  )
+  const banner =
+    a?.status === 'loggedOut'
+      ? h('div', { class: 'banner error' }, 'This account was unlinked on the phone. Remove it and link it again.')
+      : a?.status !== 'open' && a
+        ? h('div', { class: 'banner' }, a.status === 'connecting' ? 'Connecting to WhatsApp…' : 'Not connected. Is the phone online?')
+        : a?.syncing
+          ? h('div', { class: 'banner' }, 'Getting your chats from the phone…')
+          : null
+  const newChat = S.newChat
+    ? h(
+        'form',
+        {
+          class: 'new-chat',
+          onsubmit: async (e) => {
+            e.preventDefault()
+            const phone = root.querySelector('[data-k="new-chat"]').value
+            try {
+              const { chat } = await request('chat.start', { acct: S.nav.acct, phone })
+              S.newChat = null
+              await loadChats()
+              openChat(chat)
+            } catch (err) {
+              fail(err)
+            }
+          }
+        },
+        h('input', { class: 'field', key: 'new-chat', keep: true, inputmode: 'tel', placeholder: 'Number with country code', 'aria-label': 'Phone number for a new chat', onkeydown: (e) => e.key === 'Escape' && ((S.newChat = null), render()) }),
+        h('button', { class: 'secondary', type: 'submit' }, 'Chat'),
+        iconButton('x', 'Cancel', () => ((S.newChat = null), render()))
+      )
+    : null
+  const tools = h(
+    'div',
+    { class: 'list-tools' },
+    h('input', {
+      class: 'field',
+      type: 'search',
+      key: 'chat-q',
+      keep: true,
+      value: S.query,
+      placeholder: 'Search chats',
+      'aria-label': 'Search chats',
+      oninput: (e) => ((S.query = e.target.value), render())
+    }),
+    h(
+      'div',
+      { class: 'chips', role: 'tablist' },
+      [
+        ['all', 'All'],
+        ['unread', 'Unread'],
+        ['groups', 'Groups']
+      ].map(([k, label]) => h('button', { class: `chip${S.filter === k ? ' on' : ''}`, role: 'tab', 'aria-selected': S.filter === k ? 'true' : 'false', onclick: () => ((S.filter = k), render()) }, label))
+    )
+  )
+  let body
+  if (S.chats === null) body = [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })]
+  else {
+    const shown = filterChats(S.chats, S.query, S.filter)
+    const main = shown.filter((c) => !c.archived)
+    const arch = shown.filter((c) => c.archived)
+    body = [
+      main.map(chatItem),
+      arch.length
+        ? h(
+            'div',
+            { class: 'section' },
+            h('button', { class: 'section-head', 'aria-expanded': S.archived ? 'true' : 'false', onclick: () => ((S.archived = !S.archived), render()) }, icon('archive'), `Archived (${arch.length})`, h('span', { class: `fold${S.archived ? ' open' : ''}` }, icon('chevron'))),
+            S.archived ? arch.map(chatItem) : null
+          )
+        : null,
+      shown.length ? null : h('p', { class: 'empty' }, S.chats.length ? 'No chats match.' : a?.syncing ? 'Your chats are on their way.' : 'No chats yet.')
+    ]
+  }
+  return page(h('div', {}, head, banner), [newChat, tools, body])
+}
+
+function chatItem(c) {
+  const last = c.last
+  const who = last && c.group && !last.fromMe && last.from ? `${N(last.from).replace(/^\+\d+ ~ /, '~ ')}: ` : last?.fromMe ? 'You: ' : ''
+  return h(
+    'button',
+    { class: `chat-item${c.unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openChat(c.id) },
+    avatar(c.id, c.name),
+    h(
+      'span',
+      { class: 'chat-text' },
+      h('span', { class: 'chat-top' }, h('span', { class: 'chat-name' }, c.name), h('span', { class: 'chat-time' }, listTime(c.t))),
+      h(
+        'span',
+        { class: 'chat-bottom' },
+        h('span', { class: 'chat-last' }, last ? who + namedLine(last.text, [], S.names) : ''),
+        c.muted ? h('span', { class: 'flag', 'aria-label': 'Muted' }, icon('mute')) : null,
+        c.pinned ? h('span', { class: 'flag', 'aria-label': 'Pinned' }, icon('pin')) : null,
+        c.unread ? h('span', { class: `badge${c.muted ? ' quiet' : ''}`, 'aria-label': `${c.unread} unread` }, c.unread > 99 ? '99+' : String(c.unread)) : null
+      )
+    )
+  )
+}
+
+// ---------- one chat ----------
+
+let chatSeq = 0
+function openChat(id, at) {
+  go({ screen: 'chat', chat: id })
+  S.chat = { id, messages: [], more: false, loaded: false, older: false, unreadFrom: chatRow(id)?.unread ?? 0 }
+  S.scroll = at ? { to: at } : 'bottom'
+  if (at) S.highlight = { id: at, until: Date.now() + 3000 }
+  void loadMessages()
+  const d = S.drafts.get(id)
+  render()
+  const box = root.querySelector('[data-k="composer"]')
+  if (box && d) box.value = d
+  if (!at) box?.focus({ preventScroll: true })
+}
+
+async function loadMessages() {
+  const chat = S.chat
+  if (!chat) return
+  const seq = ++chatSeq
+  try {
+    const r = await request('messages.load', { acct: S.nav.acct, chat: chat.id })
+    if (seq !== chatSeq || S.chat !== chat) return
+    S.names = { ...S.names, ...r.names }
+    if (r.chat && r.chat !== chat.id) {
+      // The worker keeps this chat under the phone number now (it was a LID).
+      chat.id = r.chat
+      if (S.nav.screen === 'chat') S.nav = { ...S.nav, chat: r.chat }
+      saveNav()
+      void sendFocus()
+    }
+    chat.messages = merge(chat.messages, r.messages)
+    chat.more = r.more
+    chat.loaded = true
+    render()
+    wantAvatars([chat.id])
+    if (isGroup(chat.id)) void loadGroup(false)
+    markRead()
+  } catch (e) {
+    if (seq === chatSeq) fail(e)
+  }
+}
+
+async function loadOlder() {
+  const chat = S.chat
+  if (!chat || chat.older || !chat.messages.length) return
+  chat.older = true
+  render()
+  try {
+    const r = await request('messages.load', { acct: S.nav.acct, chat: chat.id, before: chat.messages[0].id })
+    if (S.chat !== chat) return
+    S.names = { ...S.names, ...r.names }
+    if (!r.messages.length) chat.askedPhone = true
+    chat.messages = merge(chat.messages, r.messages)
+    chat.more = r.more
+    S.scroll = 'older'
+  } catch (e) {
+    fail(e)
+  } finally {
+    chat.older = false
+    render()
+  }
+}
+
+function markRead() {
+  const row = chatRow(S.chat?.id)
+  if (!S.chat || document.visibilityState !== 'visible') return
+  if (row) row.unread = 0
+  void request('chat.read', { acct: S.nav.acct, chat: S.chat.id }).catch(() => undefined)
+}
+
+async function loadGroup(show) {
+  const chat = S.chat
+  try {
+    const g = await request('group.info', { acct: S.nav.acct, chat: chat.id })
+    if (S.chat !== chat) return
+    S.names = { ...S.names, ...g.names }
+    S.groupInfo = { chat: chat.id, ...g }
+    if (show) S.group = true
+    render()
+  } catch (e) {
+    if (show) fail(e)
+  }
+}
+
+function chatScreen() {
+  const chat = S.chat
+  const row = chatRow(chat.id)
+  const name = row?.name ?? N(chat.id)
+  const g = S.groupInfo?.chat === chat.id ? S.groupInfo : null
+  const sub = isGroup(chat.id) ? (g ? `${g.participants.length} members` : 'Group') : /^\d+$/.test(userPart(chat.id)) ? `+${userPart(chat.id)}` : ''
+  const head = h(
+    'div',
+    { class: 'head' },
+    iconButton('back', 'Back', () => go({ screen: 'home', chat: null })),
+    h(
+      'button',
+      { class: 'chat-head', onclick: () => (isGroup(chat.id) ? loadGroup(true) : undefined), disabled: !isGroup(chat.id) },
+      avatar(chat.id, name, 'sm'),
+      h('span', { class: 'chat-head-text' }, h('span', { class: 'head-title' }, name), sub ? h('span', { class: 'muted small' }, sub) : null)
+    ),
+    iconButton('search', `Search messages (${MOD}+F)`, openSearch)
+  )
+  if (S.group && g) return groupScreen(g, head)
+  const list = chat.messages
+  const items = []
+  if (chat.loaded && chat.more) items.push(h('button', { class: 'older', key: 'older', disabled: chat.older, onclick: loadOlder }, chat.older ? 'Loading…' : chat.askedPhone ? 'Asked the phone for older messages. Try again in a moment.' : 'Load older messages'))
+  const firstUnread = chat.unreadFrom ? list.filter((m) => !m.fromMe && m.kind !== 'system').slice(-chat.unreadFrom)[0]?.id : null
+  // Big pictures load by themselves for the newest messages only.
+  const auto = new Set(list.slice(-40).map((m) => m.id))
+  list.forEach((m, i) => {
+    const prev = list[i - 1]
+    if (isNewDay(prev, m)) items.push(h('div', { class: 'day' }, h('span', {}, dayLabel(m.t))))
+    if (m.id === firstUnread) items.push(h('div', { class: 'unread-line', key: 'unread-line' }, h('span', {}, `${chat.unreadFrom} unread message${chat.unreadFrom === 1 ? '' : 's'}`)))
+    items.push(message(m, startsGroup(prev, m), auto.has(m.id)))
+  })
+  if (!chat.loaded) items.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
+  else if (!list.length) items.push(h('p', { class: 'empty' }, 'No messages here yet.'))
+  return page(head, h('div', { class: 'messages' }, items), composer(row))
+}
+
+function groupScreen(g, head) {
+  const people = [...g.participants].sort((a, b) => Number(b.admin) - Number(a.admin) || N(a.id).localeCompare(N(b.id)))
+  wantAvatars(people.slice(0, 30).map((p) => p.id))
+  return page(
+    head,
+    h(
+      'div',
+      { class: 'group-info' },
+      h('div', { class: 'group-top' }, avatar(S.chat.id, g.subject, 'lg'), h('div', { class: 'group-name' }, g.subject), h('div', { class: 'muted small' }, `Group · ${g.participants.length} members`)),
+      g.desc ? h('div', { class: 'group-desc' }, richText(g.desc, [])) : null,
+      g.announce ? h('p', { class: 'muted small' }, 'Only admins can send messages.') : null,
+      h('div', { class: 'section-title' }, 'Members'),
+      people.map((p) =>
+        h(
+          'div',
+          { class: 'member' },
+          avatar(p.id, N(p.id), 'sm'),
+          h('span', { class: 'member-name' }, N(p.id)),
+          p.admin ? h('span', { class: 'tag' }, 'Admin') : null,
+          p.id !== S.me && !p.id.endsWith('@lid')
+            ? iconButton('reply', 'Message', () => {
+                S.group = null
+                openChat(p.id)
+              })
+            : null
+        )
+      ),
+      h('button', { class: 'secondary', onclick: () => ((S.group = null), render()) }, 'Back to chat')
+    )
+  )
+}
+
+// ---------- one message ----------
+
+function richNodes(nodes, mentions) {
+  return nodes.map((n) => {
+    if (n.t === 'text') return n.v
+    if (n.t === 'b') return h('strong', {}, richNodes(n.children, mentions))
+    if (n.t === 'i') return h('em', {}, richNodes(n.children, mentions))
+    if (n.t === 's') return h('s', {}, richNodes(n.children, mentions))
+    if (n.t === 'code') return h('code', {}, n.v)
+    if (n.t === 'link') return h('a', { href: n.url, onclick: (e) => (e.preventDefault(), openUrl(n.url)) }, n.v)
+    if (n.t === 'mention') return h('span', { class: `mention${n.jid === S.me ? ' me' : ''}` }, `@${N(n.jid)}`)
+    return ''
+  })
+}
+
+function richText(text, mentions) {
+  return blocks(text, mentions).map((b) => {
+    if (b.t === 'pre') return h('pre', {}, b.v)
+    if (b.t === 'quote') return h('blockquote', {}, b.lines.map((l, i) => [i ? h('br') : null, richNodes(l, mentions)]))
+    return h('div', { class: 'line' }, b.nodes.length ? richNodes(b.nodes, mentions) : ' ')
+  })
+}
+
+function openUrl(url) {
+  const u = safeUrl(url)
+  if (u) void orca.shell?.openExternal(u)?.catch(() => undefined)
+}
+
+function ticks(m) {
+  if (!m.fromMe || !m.status) return null
+  const map = { pending: ['clock', 'Sending'], sent: ['check', 'Sent'], delivered: ['checks', 'Delivered'], read: ['checks', 'Read'], error: ['alert', 'Not sent'] }
+  const [name, label] = map[m.status] ?? map.sent
+  return h('span', { class: `ticks ${m.status}`, 'aria-label': label, tip: label }, icon(name))
+}
+
+function message(m, first, auto) {
+  if (m.kind === 'system') return h('div', { class: 'system', key: `m-${m.id}` }, h('span', {}, namedLine(m.text, m.mentions, Object.fromEntries(m.mentions.map((j) => [j, N(j)])))))
+  const mine = m.fromMe
+  const group = isGroup(S.chat.id)
+  const found = S.highlight?.id === m.id && Date.now() < S.highlight.until
+  const parts = []
+  if (group && !mine && first) parts.push(h('div', { class: 'sender', style: `color:${colorOf(m.from)}` }, N(m.from)))
+  if (m.forwarded) parts.push(h('div', { class: 'forwarded' }, icon('forward'), 'Forwarded'))
+  if (m.quoted) {
+    parts.push(
+      h(
+        'button',
+        { class: 'quoted', onclick: () => jumpTo(m.quoted.id), style: `border-color:${colorOf(m.quoted.from ?? '')}` },
+        h('span', { class: 'quoted-who', style: `color:${colorOf(m.quoted.from ?? '')}` }, m.quoted.from ? N(m.quoted.from) : ''),
+        h('span', { class: 'quoted-text' }, quotedLine(m.quoted))
+      )
+    )
+  }
+  parts.push(body(m, auto))
+  const meta = h('span', { class: 'meta' }, m.edited ? h('span', { class: 'edited' }, 'Edited') : null, clock(m.t), ticks(m))
+  const reactions = m.reactions.length
+    ? h(
+        'div',
+        { class: 'reactions' },
+        m.reactions.map((r) =>
+          h(
+            'button',
+            { class: `reaction${r.mine ? ' mine' : ''}`, tip: r.from.map((j) => N(j)).join(', ') || r.emoji, 'aria-label': `${r.emoji} ${r.count}`, onclick: () => react(m, r.mine ? '' : r.emoji) },
+            r.emoji,
+            r.count > 1 ? h('span', { class: 'count' }, String(r.count)) : null
+          )
+        )
+      )
+    : null
+  return h(
+    'div',
+    { class: `msg${mine ? ' mine' : ''}${first ? ' first' : ''}${found ? ' found' : ''}`, key: `m-${m.id}` },
+    group && !mine ? (first ? avatar(m.from, N(m.from), 'xs') : h('span', { class: 'avatar-gap' })) : null,
+    h('div', { class: `bubble kind-${m.kind}` }, parts, meta, actions(m)),
+    reactions
+  )
+}
+
+function quotedLine(q) {
+  const label = { image: '📷 Photo', video: '🎥 Video', gif: 'GIF', voice: '🎤 Voice message', audio: '🎵 Audio', document: '📄 Document', sticker: 'Sticker', location: '📍 Location', contact: '👤 Contact', poll: '📊 Poll' }[q.kind]
+  return [label, q.text].filter(Boolean).join(' · ') || 'Message'
+}
+
+function jumpTo(id) {
+  if (!S.chat?.messages.some((m) => m.id === id)) return fail(new Error('That message is older than what is loaded here.'))
+  S.highlight = { id, until: Date.now() + 3000 }
+  S.scroll = { to: id }
+  render()
+  setTimeout(render, 3100)
+}
+
+function body(m, auto) {
+  const caption = m.text ? h('div', { class: 'text' }, richText(m.text, m.mentions)) : null
+  switch (m.kind) {
+    case 'text':
+      return caption
+    case 'image':
+    case 'sticker':
+      return [picture(m, auto), caption]
+    case 'video':
+    case 'gif':
+      return [video(m, auto && m.kind === 'gif'), caption]
+    case 'voice':
+    case 'audio':
+      return audio(m)
+    case 'document':
+      return [document_(m), caption]
+    case 'location': {
+      const url = `https://www.google.com/maps/search/?api=1&query=${m.location.lat},${m.location.lng}`
+      return h(
+        'button',
+        { class: 'location', onclick: () => openUrl(url) },
+        m.thumb ? h('img', { src: m.thumb, alt: '' }) : h('span', { class: 'loc-icon' }, icon('map')),
+        h('span', {}, m.location.name || m.text || `${m.location.lat.toFixed(5)}, ${m.location.lng.toFixed(5)}`, h('span', { class: 'muted small' }, ' Open in Maps'))
+      )
+    }
+    case 'contact':
+      return h('div', { class: 'contact-card' }, h('span', { class: 'avatar sm', style: `background:${colorOf(m.text)}` }, icon('user')), h('span', {}, m.text))
+    case 'poll':
+      return h('div', { class: 'poll' }, h('div', { class: 'poll-q' }, icon('poll'), m.poll.name), m.poll.options.map((o) => h('div', { class: 'poll-opt' }, o)), h('div', { class: 'muted small' }, 'Vote on the phone.'))
+    case 'deleted':
+      return h('div', { class: 'deleted' }, mine(m) ? 'You deleted this message' : 'This message was deleted')
+    default:
+      return h('div', { class: 'deleted' }, 'This message is not shown here. Open it on the phone.')
+  }
+}
+
+const mine = (m) => m.fromMe
+
+// ---------- media ----------
+
+const mediaKey = (id) => `${S.nav.acct}/${S.chat.id}/${id}`
+let mediaBytes = 0
+const mediaQueue = []
+let mediaRunning = 0
+
+/** Downloads a message's file in pieces into a blob: URL. */
+function fetchMedia(m, { queued = false } = {}) {
+  const k = mediaKey(m.id)
+  const have = S.media.get(k)
+  if (have && have.state !== 'error') return have.promise
+  const entry = { state: 'loading', progress: 0, url: null, mime: m.media?.mime ?? '', size: 0, blob: null, used: Date.now() }
+  const acct = S.nav.acct
+  const chat = S.chat.id
+  entry.promise = new Promise((resolve, reject) => {
+    const run = async () => {
+      mediaRunning++
+      try {
+        const chunks = []
+        let parts = 1
+        for (let i = 0; i < parts; i++) {
+          const r = await request('media.get', { acct, chat, id: m.id, part: i }, LONG)
+          parts = r.parts
+          entry.mime = r.mime
+          entry.size = r.size
+          const bin = atob(r.data)
+          const bytes = new Uint8Array(bin.length)
+          for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j)
+          chunks.push(bytes)
+          entry.progress = (i + 1) / parts
+          if (parts > 1) render()
+        }
+        entry.blob = new Blob(chunks, { type: entry.mime })
+        entry.url = URL.createObjectURL(entry.blob)
+        entry.state = 'ready'
+        mediaBytes += entry.size
+        trimMedia(k)
+        resolve(entry)
+      } catch (e) {
+        entry.state = 'error'
+        entry.error = e.message
+        reject(e)
+      } finally {
+        mediaRunning--
+        render()
+        mediaQueue.shift()?.()
+      }
+    }
+    if (queued && mediaRunning >= 2) mediaQueue.push(run)
+    else void run()
+  })
+  entry.promise.catch(() => undefined)
+  S.media.set(k, entry)
+  return entry.promise
+}
+
+function trimMedia(keep) {
+  for (const [k, v] of [...S.media.entries()].sort((a, b) => a[1].used - b[1].used)) {
+    if (mediaBytes <= MEDIA_KEEP) break
+    if (k === keep || v.state !== 'ready') continue
+    URL.revokeObjectURL(v.url)
+    mediaBytes -= v.size
+    S.media.delete(k)
+  }
+}
+
+function mediaOf(m) {
+  const e = S.media.get(mediaKey(m.id))
+  if (e) e.used = Date.now()
+  return e
+}
+
+function picture(m, auto) {
+  const e = mediaOf(m)
+  if (!e && auto && m.media && m.media.size <= AUTO_BYTES) void fetchMedia(m, { queued: true })
+  const src = e?.state === 'ready' ? e.url : m.thumb
+  const w = m.media?.width || 4
+  const hgt = m.media?.height || 3
+  const sticker = m.kind === 'sticker'
+  return h(
+    'button',
+    {
+      class: `picture${sticker ? ' sticker' : ''}${e?.state === 'ready' ? '' : ' blur'}`,
+      style: sticker ? '' : `aspect-ratio:${w} / ${hgt}`,
+      'aria-label': sticker ? 'Sticker' : 'Open photo',
+      onclick: () => (sticker ? undefined : openLightbox(m))
+    },
+    src ? h('img', { src, alt: '' }) : null,
+    e?.state === 'loading' ? h('span', { class: 'media-wait' }, h('span', { class: 'spinner' })) : null,
+    e?.state === 'error' ? h('span', { class: 'media-wait' }, icon('alert')) : null
+  )
+}
+
+function video(m, autoplay) {
+  const e = mediaOf(m)
+  if (!e && autoplay && m.media && m.media.size <= AUTO_BYTES) void fetchMedia(m, { queued: true })
+  const w = m.media?.width || 16
+  const hgt = m.media?.height || 9
+  if (e?.state === 'ready') {
+    const gif = m.kind === 'gif'
+    return h('video', { class: 'video', key: `v-${m.id}`, keep: true, src: e.url, controls: !gif, autoplay: gif, loop: gif, muted: gif, playsinline: true, style: `aspect-ratio:${w} / ${hgt}` })
+  }
+  return h(
+    'button',
+    { class: 'picture blur', style: `aspect-ratio:${w} / ${hgt}`, 'aria-label': 'Play video', onclick: () => void fetchMedia(m).catch(fail) },
+    m.thumb ? h('img', { src: m.thumb, alt: '' }) : null,
+    h(
+      'span',
+      { class: 'media-wait' },
+      e?.state === 'loading' ? progressRing(e.progress) : h('span', { class: 'play' }, icon('play')),
+      m.media ? h('span', { class: 'media-size' }, `${m.media.seconds ? duration(m.media.seconds) + ' · ' : ''}${fileSize(m.media.size)}`) : null
+    )
+  )
+}
+
+function progressRing(p) {
+  return h('span', { class: 'ring', style: `--p:${Math.round((p || 0) * 100)}` }, `${Math.round((p || 0) * 100)}%`)
+}
+
+const SPEEDS = [1, 1.5, 2]
+let speed = (() => {
+  try {
+    return Number(localStorage.getItem('whatsapp.speed')) || 1
+  } catch {
+    return 1
+  }
+})()
+
+function audio(m) {
+  const e = mediaOf(m)
+  const st = S.stt.get(mediaKey(m.id))
+  const voice = m.kind === 'voice'
+  const canText = /ogg|opus/.test(m.media?.mime ?? '')
+  const player =
+    e?.state === 'ready'
+      ? h('audio', {
+          class: 'audio',
+          key: `a-${m.id}`,
+          keep: true,
+          src: e.url,
+          controls: true,
+          preload: 'metadata',
+          onloadedmetadata: (ev) => (ev.target.playbackRate = speed)
+        })
+      : h(
+          'button',
+          { class: 'audio-load', 'aria-label': voice ? 'Play voice message' : 'Play audio', onclick: () => void fetchMedia(m).then(() => setTimeout(() => root.querySelector(`[data-k="a-${CSS.escape(m.id)}"]`)?.play()?.catch(() => undefined), 0)).catch(fail) },
+          e?.state === 'loading' ? h('span', { class: 'spinner' }) : icon('play'),
+          h('span', { class: 'audio-label' }, voice ? icon('mic') : null, m.media?.seconds ? duration(m.media.seconds) : voice ? 'Voice message' : 'Audio'),
+          e?.state === 'error' ? h('span', { class: 'error-text small' }, 'Not available') : null
+        )
+  const tools = h(
+    'div',
+    { class: 'audio-tools' },
+    e?.state === 'ready'
+      ? h(
+          'button',
+          {
+            class: 'speed',
+            tip: 'Playback speed',
+            onclick: () => {
+              speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]
+              try {
+                localStorage.setItem('whatsapp.speed', String(speed))
+              } catch {}
+              for (const a of root.querySelectorAll('audio')) a.playbackRate = speed
+              render()
+            }
+          },
+          `${speed}×`
+        )
+      : null,
+    canText && m.transcript === null && !st?.busy
+      ? h('button', { class: 'link-btn small', onclick: () => transcribe(m) }, icon('text'), 'Transcribe')
+      : null,
+    st?.busy ? h('span', { class: 'muted small', role: 'status' }, sttLabel(st)) : null
+  )
+  return [
+    player,
+    tools,
+    m.transcript !== null ? h('div', { class: 'transcript' }, m.transcript || '(no speech)') : null,
+    st?.error ? h('div', { class: 'error-text small' }, st.error) : null
+  ]
+}
+
+function sttLabel(st) {
+  if (st.stage === 'download') return `Downloading the speech model (first time only, about 260 MB)${st.percent !== null && st.percent !== undefined ? ` ${st.percent}%` : '…'}`
+  if (st.stage === 'load') return 'Loading the speech model…'
+  if (st.stage === 'transcribe') return 'Transcribing…'
+  return 'Getting the audio…'
+}
+
+async function transcribe(m) {
+  const k = mediaKey(m.id)
+  const chat = S.chat
+  S.stt.set(k, { busy: true, stage: null, percent: null, error: null, id: m.id })
+  render()
+  try {
+    const { text } = await request('stt.run', { acct: S.nav.acct, chat: chat.id, id: m.id }, LONG)
+    if (text !== null) finishStt(S.nav.acct, chat.id, m.id, text, null)
+  } catch (e) {
+    S.stt.set(k, { busy: false, error: e.message })
+    render()
+  }
+}
+
+function finishStt(acct, chat, id, text, error) {
+  const k = `${acct}/${chat}/${id}`
+  S.stt.set(k, { busy: false, error })
+  if (text !== null && S.chat?.id === chat && S.nav.acct === acct) {
+    const m = S.chat.messages.find((x) => x.id === id)
+    if (m) m.transcript = text
+  }
+  render()
+}
+
+const TEXT_PREVIEW = /^(text\/|application\/(json|xml|csv|x-yaml|yaml|javascript))/
+
+function document_(m) {
+  const e = mediaOf(m)
+  const name = m.media?.name ?? 'Document'
+  return h(
+    'div',
+    { class: 'doc' },
+    m.thumb ? h('img', { class: 'doc-thumb', src: m.thumb, alt: '' }) : null,
+    h(
+      'div',
+      { class: 'doc-row' },
+      h('span', { class: 'doc-icon' }, icon('file'), h('span', { class: 'doc-ext' }, ext(name))),
+      h('span', { class: 'doc-text' }, h('span', { class: 'doc-name' }, name), h('span', { class: 'muted small' }, [fileSize(m.media?.size), ext(name)].filter(Boolean).join(' · '))),
+      e?.state === 'loading'
+        ? progressRing(e.progress)
+        : h(
+            'span',
+            { class: 'doc-actions' },
+            TEXT_PREVIEW.test(m.media?.mime ?? '') || /^image\//.test(m.media?.mime ?? '') ? iconButton('external', 'Preview', () => openLightbox(m)) : null,
+            iconButton('download', e?.state === 'ready' ? 'Save' : 'Download and save', () => saveFile(m))
+          )
+    ),
+    e?.state === 'error' ? h('div', { class: 'error-text small' }, e.error) : null
+  )
+}
+
+async function saveFile(m) {
+  const name = m.media?.name || `${m.kind}-${m.id}`
+  try {
+    const e = await fetchMedia(m)
+    const data = await e.blob.arrayBuffer()
+    await orca.files?.saveAs({ suggestedName: name, mimeType: e.mime || undefined, data })
+  } catch (err) {
+    // A click that waited for the download is too old for the save dialog: the next click works.
+    if (/activation|gesture|click/i.test(err.message)) S.error = 'Downloaded. Click Save again to choose where to keep it.'
+    else S.error = err.message
+    render()
+  }
+}
+
+function openLightbox(m) {
+  S.lightbox = { id: m.id, kind: m.kind, name: m.media?.name ?? '', thumb: m.thumb, mime: m.media?.mime ?? '', msg: m, text: null }
+  render()
+  fetchMedia(m)
+    .then(async (e) => {
+      if (S.lightbox?.id === m.id && TEXT_PREVIEW.test(e.mime)) S.lightbox.text = (await e.blob.slice(0, 200_000).text()) + (e.size > 200_000 ? '\n…' : '')
+      render()
+    })
+    .catch(() => render())
+  root.querySelector('[data-k="lightbox-close"]')?.focus()
+}
+
+function lightbox() {
+  const box = S.lightbox
+  if (!box || !S.chat) return null
+  const e = S.media.get(mediaKey(box.id))
+  const close = () => ((S.lightbox = null), render())
+  let content
+  if (box.text !== null) content = h('pre', { class: 'lightbox-text', onclick: (ev) => ev.stopPropagation() }, box.text)
+  else if (e?.state === 'ready' && /^image\//.test(e.mime)) content = h('img', { class: 'lightbox-img', src: e.url, alt: box.name, onclick: (ev) => ev.stopPropagation() })
+  else if (box.thumb) content = h('img', { class: 'lightbox-img blur', src: box.thumb, alt: '' })
+  else content = h('div', { class: 'lightbox-wait' }, e?.state === 'error' ? 'Not available.' : 'Loading…')
+  return h(
+    'div',
+    { class: 'lightbox', role: 'dialog', 'aria-label': box.name || 'Photo', onclick: close },
+    h(
+      'div',
+      { class: 'lightbox-bar', onclick: (ev) => ev.stopPropagation() },
+      h('span', { class: 'lightbox-name' }, box.name),
+      iconButton('download', 'Save', () => saveFile(box.msg)),
+      h('button', { class: 'icon-btn', key: 'lightbox-close', 'aria-label': 'Close', tip: 'Close', onclick: close }, icon('x'))
+    ),
+    content,
+    box.msg.text && box.kind === 'image' ? h('div', { class: 'lightbox-caption', onclick: (ev) => ev.stopPropagation() }, richText(box.msg.text, box.msg.mentions)) : null
+  )
+}
+
+// ---------- message actions ----------
+
+function actions(m) {
+  if (m.kind === 'deleted') return null
+  const chat = S.chat
+  const canEdit = m.fromMe && m.kind === 'text' && Date.now() / 1000 - m.t < EDIT_WINDOW
+  const readOnly = chatRow(chat.id)?.readOnly
+  return h(
+    'div',
+    { class: 'actions', onclick: (e) => e.stopPropagation() },
+    QUICK_REACTIONS.slice(0, 3).map((em) => h('button', { class: 'quick', 'aria-label': `React ${em}`, tip: `React ${em}`, onclick: () => react(m, em) }, em)),
+    iconButton('smile', 'More reactions', () => ((S.emojiFor = m.id), (S.emojiQuery = ''), render(), root.querySelector('[data-k="emoji-q"]')?.focus())),
+    readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
+    m.text ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text) ? 'Copied' : 'Copy failed')) : null,
+    canEdit ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
+    m.fromMe ? iconButton('trash', 'Delete for everyone', () => ((S.confirm = { text: 'Delete this message for everyone?', label: 'Delete', action: () => request('message.delete', { acct: S.nav.acct, chat: chat.id, id: m.id }) }), render())) : null,
+    m.media ? iconButton('download', 'Save file', () => saveFile(m)) : null,
+    S.emojiFor === m.id ? emojiPicker((em) => react(m, em)) : null
+  )
+}
+
+function startReply(m) {
+  S.replyTo = m
+  S.editing = null
+  render()
+  root.querySelector('[data-k="composer"]')?.focus()
+}
+
+function startEdit(m) {
+  S.editing = m
+  S.replyTo = null
+  render()
+  const box = root.querySelector('[data-k="composer"]')
+  if (box) {
+    box.value = m.text
+    box.focus()
+    autoGrow(box)
+  }
+}
+
+async function react(m, emoji) {
+  S.emojiFor = null
+  const chat = S.chat
+  // Shown at once; the worker's update confirms it.
+  const others = m.reactions.map((r) => (r.mine ? { ...r, count: r.count - 1, mine: false, from: r.from.filter((j) => j !== S.me) } : r)).filter((r) => r.count > 0)
+  if (emoji) {
+    const same = others.find((r) => r.emoji === emoji)
+    if (same) Object.assign(same, { count: same.count + 1, mine: true, from: [...same.from, S.me] })
+    else others.push({ emoji, count: 1, mine: true, from: [S.me] })
+  }
+  m.reactions = others
+  render()
+  try {
+    await request('message.react', { acct: S.nav.acct, chat: chat.id, id: m.id, emoji })
+  } catch (e) {
+    fail(e)
+  }
+}
+
+function emojiPicker(pick) {
+  const list = searchEmoji(S.emojiQuery, 64)
+  return h(
+    'div',
+    { class: 'popover emoji-pop', onclick: (e) => e.stopPropagation() },
+    h('input', {
+      class: 'field small',
+      key: 'emoji-q',
+      value: S.emojiQuery,
+      placeholder: 'Search emoji',
+      'aria-label': 'Search emoji',
+      oninput: (e) => {
+        S.emojiQuery = e.target.value
+        render()
+      },
+      onkeydown: (e) => {
+        if (e.key === 'Escape') return (S.emojiFor = null), render()
+        if (e.key === 'Enter' && list[0]) pick(list[0].char)
+      }
+    }),
+    h(
+      'div',
+      { class: 'emoji-grid' },
+      list.map((x) => h('button', { class: 'emoji', 'aria-label': x.name, tip: `:${x.name}:`, onclick: () => pick(x.char) }, x.char)),
+      list.length ? null : h('span', { class: 'muted' }, 'No emoji.')
+    )
+  )
+}
+
+function copyText(text) {
+  const keep = document.activeElement
+  const field = h('textarea', { readonly: true, 'aria-hidden': 'true' })
+  field.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
+  field.value = text
+  document.body.append(field)
+  field.select()
+  let done = false
+  try {
+    done = document.execCommand('copy')
+  } catch {}
+  field.remove()
+  keep?.focus?.({ preventScroll: true })
+  if (!done) void navigator.clipboard?.writeText(text).catch(() => undefined)
+  return done
+}
+
+function flash(anchor, text) {
+  const r = anchor.getBoundingClientRect()
+  const el = h('div', { class: 'flash', role: 'status' }, text)
+  el.style.left = `${Math.max(8, r.left + r.width / 2 - 30)}px`
+  el.style.top = `${Math.max(8, r.top - 30)}px`
+  document.body.append(el)
+  setTimeout(() => el.remove(), 1200)
+}
+
+// ---------- composer ----------
+
+function draftText() {
+  return root.querySelector('[data-k="composer"]')?.value ?? ''
+}
+
+function composer(row) {
+  if (row?.readOnly) return h('div', { class: 'foot read-only' }, 'Only admins can send messages.')
+  const a = account()
+  const bar = S.replyTo
+    ? h('div', { class: 'compose-bar' }, h('span', { class: 'compose-bar-text' }, h('strong', {}, `Reply to ${S.replyTo.fromMe ? 'yourself' : N(S.replyTo.from)}`), ' ', quotedLine(S.replyTo)), iconButton('x', 'Cancel reply', () => ((S.replyTo = null), render())))
+    : S.editing
+      ? h('div', { class: 'compose-bar' }, h('span', { class: 'compose-bar-text' }, h('strong', {}, 'Edit message')), iconButton('x', 'Cancel edit', cancelEdit))
+      : null
+  const files = S.attach.length
+    ? h(
+        'div',
+        { class: 'attachments' },
+        S.attach.map((f, i) =>
+          h(
+            'div',
+            { class: 'attachment' },
+            f.preview ? h('img', { src: f.preview, alt: '' }) : h('span', { class: 'doc-icon' }, icon('file'), h('span', { class: 'doc-ext' }, ext(f.name))),
+            h('span', { class: 'att-text' }, h('span', { class: 'att-name' }, f.name), h('span', { class: 'muted small' }, fileSize(f.size))),
+            /^(image\/(jpeg|png|webp)|video\/mp4)$/.test(f.mime)
+              ? h('label', { class: 'small as-doc' }, h('input', { type: 'checkbox', checked: f.asDocument, onchange: (e) => ((f.asDocument = e.target.checked), render()) }), 'As file')
+              : null,
+            iconButton('x', `Remove ${f.name}`, () => (S.attach.splice(i, 1), render()))
+          )
+        ),
+        h('div', { class: 'muted small' }, S.attach.length > 1 ? 'The text goes with the first file.' : 'The text goes with the file.')
+      )
+    : null
+  const picker = mentionPicker()
+  return h(
+    'div',
+    { class: 'foot' },
+    S.error ? h('div', { class: 'error-text', role: 'alert' }, S.error, ' ', h('button', { class: 'link-btn', onclick: () => ((S.error = null), render()) }, 'Dismiss')) : null,
+    bar,
+    files,
+    picker,
+    h(
+      'div',
+      { class: 'compose' },
+      iconButton('smile', 'Emoji', (e) => (e.stopPropagation(), (S.emojiFor = S.emojiFor === 'composer' ? null : 'composer'), (S.emojiQuery = ''), render())),
+      S.editing ? null : iconButton('clip', 'Attach files', () => root.querySelector('[data-k="file-input"]')?.click()),
+      h('input', { type: 'file', multiple: true, hidden: true, key: 'file-input', onchange: (e) => (addFiles([...e.target.files]), (e.target.value = '')) }),
+      h('textarea', {
+        class: 'composer',
+        key: 'composer',
+        keep: true,
+        rows: 1,
+        placeholder: a?.status === 'open' ? 'Type a message' : 'Waiting for WhatsApp…',
+        'aria-label': 'Message',
+        oninput: (e) => (autoGrow(e.target), checkMention(e.target)),
+        onkeydown: composerKey,
+        onpaste: (e) => {
+          const files = [...(e.clipboardData?.files ?? [])]
+          if (files.length) {
+            e.preventDefault()
+            addFiles(files)
+          }
+        }
+      }),
+      iconButton('send', S.editing ? 'Save' : 'Send', send, { cls: 'send', disabled: S.sending })
+    ),
+    S.emojiFor === 'composer' ? emojiPicker((em) => insertAtCaret(em)) : null
+  )
+}
+
+function cancelEdit() {
+  S.editing = null
+  const box = root.querySelector('[data-k="composer"]')
+  if (box) box.value = S.drafts.get(S.chat.id) ?? ''
+  render()
+}
+
+function insertAtCaret(text) {
+  const box = root.querySelector('[data-k="composer"]')
+  if (!box) return
+  box.focus()
+  if (!document.execCommand('insertText', false, text)) {
+    const s = box.selectionStart
+    box.setRangeText(text, s, box.selectionEnd, 'end')
+  }
+  autoGrow(box)
+}
+
+function composerKey(e) {
+  const pick = S.mention
+  if (pick?.items.length) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      pick.index = (pick.index + (e.key === 'ArrowDown' ? 1 : -1) + pick.items.length) % pick.items.length
+      return render()
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      return chooseMention(pick.items[pick.index])
+    }
+    if (e.key === 'Escape') return (S.mention = null), render()
+  }
+  if (e.key === 'Escape' && (S.replyTo || S.editing)) return S.editing ? cancelEdit() : ((S.replyTo = null), render())
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    void send()
+  }
+  if (e.key === 'ArrowUp' && !e.target.value && !S.editing) {
+    const last = [...(S.chat?.messages ?? [])].reverse().find((m) => m.fromMe && m.kind === 'text')
+    if (last && Date.now() / 1000 - last.t < EDIT_WINDOW) {
+      e.preventDefault()
+      startEdit(last)
+    }
+  }
+}
+
+function checkMention(box) {
+  if (!isGroup(S.chat.id)) return
+  const before = box.value.slice(0, box.selectionStart)
+  const m = /(^|\s)@([^\s@]{0,30})$/.exec(before)
+  const g = S.groupInfo?.chat === S.chat.id ? S.groupInfo : null
+  if (!m || !g) {
+    if (S.mention) (S.mention = null), render()
+    return
+  }
+  S.mention = { start: box.selectionStart - m[2].length - 1, end: box.selectionStart, items: mentionMatches(g.participants, S.names, m[2], S.me), index: 0 }
+  render()
+}
+
+function mentionPicker() {
+  const p = S.mention
+  if (!p?.items.length) return null
+  return h(
+    'div',
+    { class: 'popover mention-pop', role: 'listbox' },
+    p.items.map((it, i) => h('button', { class: `mention-row${i === p.index ? ' on' : ''}`, role: 'option', 'aria-selected': i === p.index ? 'true' : 'false', onmousedown: (e) => (e.preventDefault(), chooseMention(it)) }, avatar(it.id, it.name, 'xs'), it.name))
+  )
+}
+
+function chooseMention(it) {
+  const box = root.querySelector('[data-k="composer"]')
+  const p = S.mention
+  S.mention = null
+  if (!box || !p) return render()
+  const label = `@${it.name.replace(/\s+/g, ' ')}`
+  box.setSelectionRange(p.start, p.end)
+  insertAtCaret(`${label} `)
+  S.picked.push({ label, jid: it.id })
+  render()
+}
+
+/** "@Robin Vale" picked from the list -> "@391234" with the jid in mentions, as WhatsApp sends it. */
+function withMentions(text) {
+  const mentions = []
+  let out = text
+  for (const p of S.picked) {
+    if (!out.includes(p.label)) continue
+    out = out.split(p.label).join(`@${userPart(p.jid)}`)
+    mentions.push(p.jid)
+  }
+  return { text: out, mentions: [...new Set(mentions)] }
+}
+
+async function addFiles(files) {
+  for (const file of files) {
+    if (S.attach.length >= 10) {
+      S.error = 'Up to 10 files at a time.'
+      break
+    }
+    if (file.size > UPLOAD_MAX) {
+      S.error = `${file.name} is over 64 MB.`
+      continue
+    }
+    const f = { file, name: file.name || 'file', size: file.size, mime: file.type || 'application/octet-stream', asDocument: false, preview: null, thumb: null }
+    if (/^image\/(jpeg|png|webp|gif)$/.test(f.mime)) await describeImage(f)
+    else if (/^video\//.test(f.mime)) await describeVideo(f)
+    else if (/^audio\//.test(f.mime)) await describeAudio(f)
+    S.attach.push(f)
+  }
+  render()
+  root.querySelector('[data-k="composer"]')?.focus()
+}
+
+/** A JPEG of at most 96 px for WhatsApp's preview, made here: the worker has no image tools. */
+function thumbOf(source, w, hgt) {
+  const scale = Math.min(1, 96 / Math.max(w, hgt))
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(w * scale))
+  c.height = Math.max(1, Math.round(hgt * scale))
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height)
+  return c.toDataURL('image/jpeg', 0.6).split(',')[1]
+}
+
+function describeImage(f) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(f.file)
+    const img = new Image()
+    img.onload = () => {
+      f.width = img.naturalWidth
+      f.height = img.naturalHeight
+      try {
+        f.thumb = thumbOf(img, f.width, f.height)
+        f.preview = `data:image/jpeg;base64,${f.thumb}`
+      } catch {}
+      URL.revokeObjectURL(url)
+      resolve()
+    }
+    img.onerror = () => (URL.revokeObjectURL(url), resolve())
+    img.src = url
+  })
+}
+
+function describeVideo(f) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(f.file)
+    const v = document.createElement('video')
+    v.muted = true
+    v.preload = 'metadata'
+    const done = () => (URL.revokeObjectURL(url), resolve())
+    v.onloadeddata = () => {
+      f.seconds = v.duration
+      f.width = v.videoWidth
+      f.height = v.videoHeight
+      try {
+        f.thumb = thumbOf(v, v.videoWidth, v.videoHeight)
+        f.preview = `data:image/jpeg;base64,${f.thumb}`
+      } catch {}
+      done()
+    }
+    v.onerror = done
+    setTimeout(done, 3000)
+    v.src = url
+  })
+}
+
+function describeAudio(f) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(f.file)
+    const a = document.createElement('audio')
+    const done = () => (URL.revokeObjectURL(url), resolve())
+    a.onloadedmetadata = () => ((f.seconds = a.duration), done())
+    a.onerror = done
+    setTimeout(done, 3000)
+    a.src = url
+  })
+}
+
+function bytesToBase64(bytes) {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+
+async function upload(f, caption, replyTo) {
+  const acct = S.nav.acct
+  const chat = S.chat.id
+  const { uploadId } = await request('upload.start', {
+    acct,
+    chat,
+    name: f.name,
+    mime: f.mime,
+    size: f.size,
+    caption: caption.slice(0, 4000),
+    replyTo,
+    asDocument: f.asDocument,
+    ...(f.thumb ? { thumb: f.thumb } : {}),
+    ...(f.seconds && Number.isFinite(f.seconds) ? { seconds: f.seconds } : {}),
+    ...(f.width ? { width: f.width, height: f.height } : {})
+  })
+  try {
+    const bytes = new Uint8Array(await f.file.arrayBuffer())
+    for (let i = 0, n = 0; i < bytes.length; i += CHUNK_BYTES, n++) {
+      await request('upload.part', { uploadId, index: n, data: bytesToBase64(bytes.subarray(i, i + CHUNK_BYTES)) })
+      f.progress = Math.min(1, (i + CHUNK_BYTES) / bytes.length)
+    }
+    return await request('upload.finish', { uploadId }, LONG)
+  } catch (e) {
+    void request('upload.cancel', { uploadId }).catch(() => undefined)
+    throw e
+  }
+}
+
+async function send() {
+  const box = root.querySelector('[data-k="composer"]')
+  const chat = S.chat
+  if (!box || !chat || S.sending) return
+  const raw = box.value
+  const { text, mentions } = withMentions(raw)
+  if (tooLong(text)) {
+    S.error = 'This message is too long to send from here: split it.'
+    return render()
+  }
+  if (S.editing) {
+    if (!text.trim()) return
+    const m = S.editing
+    S.sending = true
+    try {
+      await request('message.edit', { acct: S.nav.acct, chat: chat.id, id: m.id, text })
+      m.text = text
+      m.edited = true
+      S.editing = null
+      box.value = S.drafts.get(chat.id) ?? ''
+    } catch (e) {
+      S.error = e.message
+    } finally {
+      S.sending = false
+      render()
+    }
+    return
+  }
+  if (!text.trim() && !S.attach.length) return
+  S.sending = true
+  S.error = null
+  const files = S.attach
+  const replyTo = S.replyTo?.id
+  render()
+  try {
+    if (files.length) {
+      for (let i = 0; i < files.length; i++) {
+        const sent = await upload(files[i], i === 0 ? text : '', i === 0 ? replyTo : undefined)
+        chat.messages = merge(chat.messages, [sent])
+        S.attach = S.attach.filter((x) => x !== files[i])
+        render()
+      }
+    } else {
+      const sent = await request('message.send', { acct: S.nav.acct, chat: chat.id, text, ...(replyTo ? { replyTo } : {}), ...(mentions.length ? { mentions } : {}) }, LONG)
+      chat.messages = merge(chat.messages, [sent])
+    }
+    box.value = ''
+    autoGrow(box)
+    S.drafts.delete(chat.id)
+    S.replyTo = null
+    S.picked = []
+    S.scroll = 'bottom'
+    chat.unreadFrom = 0
+  } catch (e) {
+    S.error = e.message
+  } finally {
+    S.sending = false
+    render()
+    box.focus({ preventScroll: true })
+  }
+}
+
+// ---------- search ----------
+
+function openSearch() {
+  S.search = { query: S.search?.query ?? '', hits: S.search?.hits ?? null, names: {}, loading: false, from: { ...S.nav } }
+  go({ screen: 'search' })
+  const f = root.querySelector('[data-k="search-q"]')
+  f?.focus()
+  f?.select()
+}
+
+function closeSearch() {
+  const from = S.search?.from
+  if (from?.screen === 'chat' && from.chat) {
+    S.nav = { ...S.nav, screen: 'chat', chat: from.chat }
+    render()
+  } else go({ screen: 'home', chat: null })
+}
+
+let searchSeq = 0
+let searchAbort = null
+async function runSearch() {
+  const s = S.search
+  const q = s.query.trim()
+  if (q.length < 2) return
+  const seq = ++searchSeq
+  // One search at a time: the one before stops in the worker.
+  searchAbort?.abort()
+  searchAbort = new AbortController()
+  s.loading = true
+  render()
+  try {
+    const r = await request('search.run', { acct: S.nav.acct, query: q }, { ...LONG, signal: searchAbort.signal })
+    if (seq !== searchSeq) return
+    s.hits = r.hits
+    S.names = { ...S.names, ...r.names }
+  } catch (e) {
+    if (seq === searchSeq) fail(e)
+  } finally {
+    if (seq === searchSeq) s.loading = false
+    render()
+  }
+}
+
+function searchScreen() {
+  const s = S.search
+  const head = h(
+    'div',
+    { class: 'head' },
+    iconButton('back', 'Back', closeSearch),
+    h('input', {
+      class: 'field search-q',
+      type: 'search',
+      key: 'search-q',
+      keep: true,
+      value: s.query,
+      placeholder: 'Search messages in this account',
+      'aria-label': 'Search messages',
+      oninput: (e) => {
+        s.query = e.target.value
+        clearTimeout(s.timer)
+        s.timer = setTimeout(runSearch, 400)
+      },
+      onkeydown: (e) => {
+        if (e.key === 'Enter') runSearch()
+        if (e.key === 'Escape') closeSearch()
+        if (e.key === 'ArrowDown') root.querySelector('.hit')?.focus(), e.preventDefault()
+      }
+    })
+  )
+  let body
+  if (s.loading && !s.hits) body = [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })]
+  else if (!s.hits) body = h('p', { class: 'empty' }, 'Searches the messages kept here: text, captions, file names and transcripts.')
+  else if (!s.hits.length) body = h('p', { class: 'empty' }, 'No messages match.')
+  else
+    body = [
+      h('div', { class: 'muted small hit-count', role: 'status' }, `${s.hits.length}${s.hits.length >= 100 ? '+' : ''} messages`),
+      s.hits.map((hit) =>
+        h(
+          'button',
+          { class: 'hit', onclick: () => openChat(hit.chat, hit.msg.id) },
+          avatar(hit.chat, N(hit.chat), 'sm'),
+          h(
+            'span',
+            { class: 'hit-text' },
+            h('span', { class: 'hit-meta' }, h('span', { class: 'hit-who' }, N(hit.chat)), h('span', { class: 'chat-time' }, listTime(hit.msg.t))),
+            h('span', { class: 'hit-body' }, `${hit.msg.fromMe ? 'You' : isGroup(hit.chat) ? N(hit.msg.from) : ''}${hit.msg.fromMe || isGroup(hit.chat) ? ': ' : ''}${namedLine(hit.msg.text || hit.msg.media?.name || hit.msg.transcript || '', hit.msg.mentions, S.names).slice(0, 300)}`)
+          )
+        )
+      )
+    ]
+  return page(head, body)
+}
+
+// ---------- page and render ----------
+
+function page(head, body, foot) {
+  return h('div', { class: 'page' }, h('div', { class: 'head-wrap' }, head), h('div', { class: 'body', key: 'body', onscroll: onScroll }, body), foot ?? null)
+}
+
+function onScroll(e) {
+  const el = e.target
+  if (S.nav.screen === 'chat' && el.scrollTop < 60 && S.chat?.more && !S.chat.older && S.chat.loaded && !S.chat.askedPhone) void loadOlder()
+}
+
+function confirmBox() {
+  const c = S.confirm
+  if (!c) return null
+  const close = () => ((S.confirm = null), render())
+  return h(
+    'div',
+    { class: 'lightbox dim', role: 'dialog', 'aria-label': c.label, onclick: close },
+    h(
+      'div',
+      { class: 'confirm', onclick: (e) => e.stopPropagation() },
+      h('p', {}, c.text),
+      h(
+        'div',
+        { class: 'confirm-actions' },
+        h('button', { class: 'secondary', key: 'confirm-no', onclick: close }, 'Cancel'),
+        h(
+          'button',
+          {
+            class: 'danger',
+            onclick: async () => {
+              S.confirm = null
+              render()
+              try {
+                await c.action()
+              } catch (e) {
+                fail(e)
+              }
+            }
+          },
+          c.label
+        )
+      )
+    )
+  )
+}
+
+function screen() {
+  if (S.accounts === null) return page(null, [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })])
+  if (S.nav.screen === 'link' || !S.accounts.length) return linkScreen()
+  if (S.nav.screen === 'search' && S.search) return searchScreen()
+  if (S.nav.screen === 'chat' && S.chat && S.chat.id === S.nav.chat) return chatScreen()
+  return homeScreen()
+}
+
+function autoGrow(el) {
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 160) + 'px'
+}
+
+let lastScreen = null
+function render() {
+  const active = document.activeElement
+  const key = active?.dataset?.k
+  const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
+  const oldBody = root.querySelector('[data-k="body"]')
+  const scroll = oldBody?.scrollTop ?? 0
+  const fromBottom = oldBody ? oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight : 0
+  const where = JSON.stringify({ s: S.nav.screen, a: S.nav.acct, c: S.nav.chat, g: !!S.group })
+  const same = where === lastScreen
+  const kept = new Map()
+  if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
+  const next = screen()
+  const layers = [next, lightbox(), confirmBox()].filter(Boolean)
+  for (const fresh of layers.flatMap((l) => [...l.querySelectorAll('[data-keep]')])) {
+    const old = kept.get(fresh.dataset.k)
+    if (!old || old.tagName !== fresh.tagName) continue
+    if ('value' in old && old.tagName !== 'AUDIO' && old.tagName !== 'VIDEO' && old !== active && old.value !== fresh.value) old.value = fresh.value
+    fresh.replaceWith(old)
+  }
+  root.replaceChildren(...layers)
+  if (layers.length > 1) next.inert = true
+  for (const el of root.querySelectorAll('textarea.composer')) autoGrow(el)
+  const body = root.querySelector('[data-k="body"]')
+  if (body) {
+    const chat = S.nav.screen === 'chat'
+    const target = S.scroll?.to ? body.querySelector(`[data-k="m-${CSS.escape(S.scroll.to)}"]`) : null
+    if (target) {
+      target.scrollIntoView({ block: 'center' })
+      S.scroll = null
+    } else if (S.scroll?.to) {
+      if (S.chat?.loaded) S.scroll = null
+      if (same) body.scrollTop = scroll
+    } else if (S.scroll === 'older' && same) {
+      body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
+      S.scroll = null
+    } else if (chat && (S.scroll === 'bottom' || !same || fromBottom < 40)) {
+      body.scrollTop = body.scrollHeight
+      if (S.scroll === 'bottom' && S.chat?.loaded) S.scroll = null
+    } else if (same) body.scrollTop = scroll
+  }
+  lastScreen = where
+  if (key) {
+    const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
+    if (again && again !== document.activeElement) {
+      again.focus({ preventScroll: true })
+      if (sel && 'setSelectionRange' in again) {
+        try {
+          again.setSelectionRange(sel[0], sel[1])
+        } catch {}
+      }
+    }
+  }
+}
+
+// ---------- tooltip (Orca's frame shows no title tooltips) ----------
+
+const tooltip = h('div', { class: 'tooltip', role: 'tooltip', 'aria-hidden': 'true' })
+document.body.append(tooltip)
+function showTip(el) {
+  if (!el?.dataset?.tip) return tooltip.classList.remove('on')
+  tooltip.textContent = el.dataset.tip
+  tooltip.classList.add('on')
+  const r = el.getBoundingClientRect()
+  const t = tooltip.getBoundingClientRect()
+  tooltip.style.left = `${Math.max(4, Math.min(window.innerWidth - t.width - 4, r.left + r.width / 2 - t.width / 2))}px`
+  tooltip.style.top = `${r.top - t.height - 6 < 4 ? r.bottom + 6 : r.top - t.height - 6}px`
+}
+document.addEventListener('pointerover', (e) => showTip(e.target.closest?.('[data-tip]')))
+document.addEventListener('focusin', (e) => showTip(e.target.closest?.('[data-tip]:focus-visible')))
+document.addEventListener('pointerdown', () => tooltip.classList.remove('on'))
+
+// ---------- keyboard, focus, clicks ----------
+
+document.addEventListener('keydown', (e) => {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+  const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+  if (mod && !e.altKey && !e.shiftKey && (e.key === 'f' || e.key === 'F' || e.code === 'KeyF') && S.accounts?.length) {
+    e.preventDefault()
+    openSearch()
+    return
+  }
+  if (S.nav.screen === 'search' && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target.classList?.contains('hit')) {
+    e.preventDefault()
+    const hits = [...root.querySelectorAll('.hit')]
+    const i = hits.indexOf(e.target)
+    if (e.key === 'ArrowDown') hits[i + 1]?.focus()
+    else (hits[i - 1] ?? root.querySelector('[data-k="search-q"]'))?.focus()
+    return
+  }
+  if (e.key === 'Escape') {
+    if (S.lightbox) return (S.lightbox = null), render()
+    if (S.confirm) return (S.confirm = null), render()
+    if (S.emojiFor) return (S.emojiFor = null), render()
+    if (S.nav.screen === 'search' && e.target.dataset?.k !== 'search-q') return closeSearch()
+  }
+})
+
+// The panel takes the keyboard when the pointer rests on it, so Cmd+F works without a click. Never
+// into a text field: keys typed in Orca's terminal must not land in the message box.
+let hoverTimer = null
+document.documentElement.addEventListener('pointerenter', () => {
+  clearTimeout(hoverTimer)
+  hoverTimer = setTimeout(() => {
+    if (document.hasFocus()) return
+    window.focus()
+    const a = document.activeElement
+    if (a && a !== root && (a.isContentEditable || a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) a.blur()
+    if (document.activeElement === document.body || document.activeElement === null) root.focus({ preventScroll: true })
+  }, 300)
+})
+document.documentElement.addEventListener('pointerleave', () => clearTimeout(hoverTimer))
+
+document.addEventListener('click', () => {
+  if (S.menu || S.emojiFor) {
+    S.menu = false
+    S.emojiFor = null
+    S.renaming = null
+    render()
+  }
+})
+
+// Files dropped on the chat are attached.
+document.addEventListener('dragover', (e) => {
+  if (S.nav.screen === 'chat' && e.dataTransfer?.types?.includes('Files')) e.preventDefault()
+})
+document.addEventListener('drop', (e) => {
+  if (S.nav.screen !== 'chat' || !e.dataTransfer?.files?.length) return
+  e.preventDefault()
+  void addFiles([...e.dataTransfer.files])
+})
+
+/** Tells the worker which chat this panel shows while visible: no notification for it. */
+async function sendFocus() {
+  const show = document.visibilityState === 'visible' && S.nav.screen === 'chat' && S.nav.chat && S.nav.acct
+  await request('chat.focus', show ? { acct: S.nav.acct, chat: S.nav.chat } : null).catch(() => undefined)
+}
+document.addEventListener('visibilitychange', () => {
+  void sendFocus()
+  // While hidden this chat's new messages were not sent here: load them (merged, no jump).
+  if (document.visibilityState === 'visible' && S.nav.screen === 'chat' && S.chat?.loaded) void loadMessages()
+})
+// A panel closing says so; the worker also forgets a focus not renewed for 90 s.
+window.addEventListener('pagehide', () => void request('chat.focus', null).catch(() => undefined))
+setInterval(() => {
+  void sendFocus()
+  // A worker that restarted forgot this panel: pick up what it did not post.
+  if (document.visibilityState === 'visible' && S.nav.screen === 'chat' && S.chat?.loaded) void loadMessages()
+}, 60_000)
+
+// ---------- events from the worker ----------
+
+orca.plugin.on('accounts.changed', ({ accounts }) => {
+  const was = S.accounts?.length ?? 0
+  setAccounts(accounts)
+  if (!was && accounts.length && S.nav.screen === 'link') go({ screen: 'home' })
+})
+
+orca.plugin.on('link.update', (u) => {
+  const L = S.link
+  if (!L || (L.linkId && L.linkId !== u.linkId)) return
+  L.linkId = u.linkId
+  L.status = u.status
+  if (u.qr) L.qr = u.qr
+  if (u.code) L.code = u.code
+  L.error = u.error ?? null
+  if (u.status === 'linked' && u.accountId) {
+    S.link = null
+    S.chats = null
+    S.nav = { screen: 'home', acct: u.accountId, chat: null }
+    saveNav()
+    void loadAccounts()
+    void loadChats()
+  }
+  render()
+})
+
+orca.plugin.on('chats.changed', ({ acct }) => {
+  if (acct === S.nav.acct) chatsLater()
+})
+
+function onMessages(acct, chat, messages, fresh) {
+  if (acct !== S.nav.acct || S.chat?.id !== chat) return
+  const before = S.chat.messages.length
+  S.chat.messages = merge(S.chat.messages, messages)
+  S.names = { ...S.names }
+  if (fresh && S.chat.messages.length > before && document.visibilityState === 'visible' && S.nav.screen === 'chat') markRead()
+  render()
+}
+orca.plugin.on('messages.new', ({ acct, chat, messages }) => onMessages(acct, chat, messages, true))
+orca.plugin.on('messages.changed', ({ acct, chat, messages }) => onMessages(acct, chat, messages, false))
+
+orca.plugin.on('stt.progress', ({ acct, id, stage, percent }) => {
+  for (const [k, v] of S.stt) {
+    if (k.startsWith(`${acct}/`) && v.id === id && v.busy) {
+      v.stage = stage
+      v.percent = percent
+    }
+  }
+  render()
+})
+orca.plugin.on('stt.done', ({ acct, chat, id, text, error }) => finishStt(acct, chat, id, text, error))
+
+// ---------- start ----------
+
+render()
+void loadAccounts().then(() => {
+  if (S.nav.screen === 'chat' && S.nav.chat && S.accounts?.some((a) => a.id === S.nav.acct)) openChat(S.nav.chat)
+})

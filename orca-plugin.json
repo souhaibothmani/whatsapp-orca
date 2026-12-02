@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 2,
+  "id": "whatsapp-orca",
+  "name": "WhatsApp",
+  "version": "0.1.0",
+  "description": "WhatsApp and WhatsApp Business in the Orca sidebar, linked with a QR code: chats, groups, photos, files, voice messages with transcripts made on your computer.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "whatsapp-orca",
+        "title": "WhatsApp",
+        "icon": "link",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

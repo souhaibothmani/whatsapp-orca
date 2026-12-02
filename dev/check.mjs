@@ -1,0 +1,200 @@
+// Drives the real panel (panel/app.js) against dev/mock.js in headless Chromium: screenshots of
+// every screen plus the checks a unit test cannot see (link, sends, uploads, transcripts, search).
+//
+//   python3 -m http.server 8767 --bind 127.0.0.1 --directory .   (from the repo root)
+//   CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/
+// Needs playwright-core installed next to it (npm i playwright-core); not a repo dependency.
+import { chromium } from 'playwright-core'
+const out = process.argv[2] || '.'
+const url = 'http://127.0.0.1:8767/dev/harness.html'
+const browser = await chromium.launch({ executablePath: process.env.CHROME })
+const page = await browser.newPage({ viewport: { width: 380, height: 760 }, deviceScaleFactor: 2 })
+const errors = []
+page.on('pageerror', (e) => errors.push(String(e)))
+const fail = (m) => {
+  console.log('FAIL', m)
+  process.exitCode = 1
+}
+const snap = async (n) => {
+  await page.waitForTimeout(150)
+  await page.screenshot({ path: `${out}/${n}.png` })
+}
+const calls = (name) => page.evaluate((n) => window.__calls.filter((c) => c.name === n).map((c) => c.input), name)
+const compose = '[aria-label="Message"]'
+
+// Link: the QR shows, and a scan opens the chats.
+await page.goto(url + '#link')
+await page.evaluate(() => localStorage.clear())
+await page.goto(url + '#link')
+await page.waitForSelector('text=Link with QR code')
+await snap('0-link')
+await page.click('text=Link with QR code')
+await page.waitForSelector('canvas.qr')
+await snap('0b-qr')
+await page.evaluate(() => window.__scan())
+await page.waitForSelector('.chat-item >> text=Acme team')
+
+// Home: pinned group first, unread badges, muted chat, archived folded, filters.
+await page.goto(url)
+await page.evaluate(() => localStorage.clear())
+await page.goto(url)
+await page.waitForSelector('.chat-item >> text=Acme team')
+await snap('1-home')
+const order = await page.locator('.chat-item .chat-name').allTextContents()
+if (order.join('|') !== 'Acme team|Robin Vale|Sofia') fail('chat order: ' + order.join('|'))
+if ((await page.locator('.chat-item.unread').count()) !== 2) fail('unread rows')
+if (await page.isVisible('text=+15550000004 ~ Pat')) fail('archived chat shown before unfolding')
+await page.click('text=Archived (1)')
+if (!(await page.isVisible('.chat-item >> text=+15550000004 ~ Pat'))) fail('archived chat not shown after unfolding')
+await page.click('.chip >> text=Unread')
+if ((await page.locator('.chat-item').count()) !== 2) fail('unread filter')
+await page.click('.chip >> text=All')
+await page.fill('[aria-label="Search chats"]', 'rob')
+if ((await page.locator('.chat-item').count()) !== 1) fail('chat search')
+await page.fill('[aria-label="Search chats"]', '')
+// Account switcher lists both accounts.
+await page.click('.switcher')
+await snap('1b-accounts')
+if ((await page.locator('.menu-row .menu-label').count()) !== 2) fail('account menu rows')
+await page.mouse.click(200, 700)
+
+// Group chat: every kind of message shows.
+await page.click('.chat-item >> text=Acme team')
+await page.waitForSelector('text=Fixed, redeploying now.')
+await page.waitForTimeout(300)
+await snap('2-group')
+for (const [sel, what] of [
+  ['.system', 'system line'],
+  ['.sender', 'sender name'],
+  ['.quoted', 'quoted reply'],
+  ['.reaction.mine', 'my reaction'],
+  ['.picture', 'photo'],
+  ['.audio-load', 'voice message'],
+  ['.doc', 'document'],
+  ['.poll', 'poll'],
+  ['.deleted', 'deleted message'],
+  ['.mention.me', 'mention of me'],
+  ['.text strong', 'bold'],
+  ['.text code', 'code'],
+  ['.text blockquote', 'quote'],
+  ['.unread-line', 'unread line']
+]) if (!(await page.isVisible(sel))) fail(`not shown: ${what}`)
+if (!(await page.isVisible('.ticks.delivered'))) fail('delivered ticks')
+if (!(await calls('chat.read')).length) fail('chat not marked read')
+// The photo loads by itself.
+await page.waitForSelector('.picture:not(.blur) img')
+// A link opens outside.
+await page.click('.text a')
+if (!(await page.evaluate(() => window.__opened[0]))?.startsWith('https://logs.example.com')) fail('link not opened')
+
+// Voice: play loads it, Transcribe shows progress then the text.
+await page.click('.audio-load')
+await page.waitForSelector('audio.audio')
+await page.click('text=Transcribe')
+await page.waitForSelector('.transcript')
+if (!(await page.textContent('.transcript')).includes('call the vendor')) fail('transcript text')
+await snap('3-voice')
+
+// Document: preview shows the text, Save hands the bytes to the save dialog.
+await page.click('.doc [aria-label="Preview"]')
+await page.waitForSelector('.lightbox-text')
+if (!(await page.textContent('.lightbox-text')).includes('fix cert')) fail('text preview')
+await snap('4-preview')
+await page.keyboard.press('Escape')
+await page.click('.doc [aria-label="Save"]')
+await page.waitForTimeout(200)
+const saved = await page.evaluate(() => window.__saved)
+if (saved[0]?.name !== 'plan.txt' || saved[0]?.size !== 23) fail('save: ' + JSON.stringify(saved))
+
+// Mention: "@Ro" offers Robin; Enter picks; the sent text carries the number and the jid.
+await page.click(compose)
+await page.keyboard.type('Thanks @Ro')
+await page.waitForSelector('.mention-row')
+await snap('5-mention')
+await page.keyboard.press('Enter')
+await page.keyboard.type('see you')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(200)
+const sent = (await calls('message.send')).at(-1)
+if (sent?.text !== 'Thanks @15550000002 see you' || sent.mentions?.[0] !== '15550000002@s.whatsapp.net') fail('mention send: ' + JSON.stringify(sent))
+if ((await page.inputValue(compose)) !== '') fail('box not emptied after send')
+
+// Reply: from the hover bar; the send carries replyTo.
+await page.hover('.msg >> text=Lunch?')
+await page.click('.msg:has-text("Lunch?") [aria-label="Reply"]')
+if (!(await page.isVisible('.compose-bar'))) fail('reply bar')
+await page.keyboard.type('Pizza')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(150)
+if ((await calls('message.send')).at(-1)?.replyTo !== 'g7') fail('reply not sent as reply')
+
+// Edit: ArrowUp in the empty box edits my last message.
+await page.keyboard.press('ArrowUp')
+if (!(await page.isVisible('text=Edit message'))) fail('ArrowUp did not start an edit')
+await page.keyboard.press('End')
+await page.keyboard.type('!')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(150)
+if ((await calls('message.edit')).at(-1)?.text !== 'Pizza!') fail('edit: ' + JSON.stringify(await calls('message.edit')))
+
+// Attach: a 100 KB file goes in pieces under Orca's request cap, with the caption.
+await page.setInputFiles('[data-k="file-input"]', { name: 'notes.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(100_000, 7) })
+await page.waitForSelector('.attachment')
+await snap('6-attach')
+await page.fill(compose, 'the notes')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(400)
+const up = await page.evaluate(() => window.__uploaded)
+if (!up || up.bytes !== 100_000 || up.parts !== 3 || up.caption !== 'the notes' || up.name !== 'notes.bin') fail('upload: ' + JSON.stringify(up))
+
+// A new message arrives while the chat is open: it shows and the chat is read.
+const readsBefore = (await calls('chat.read')).length
+await page.evaluate(() => window.__incoming('Great, thanks!'))
+await page.waitForSelector('text=Great, thanks!')
+if ((await calls('chat.read')).length <= readsBefore) fail('new message not marked read')
+
+// Group info: members with admins first.
+await page.click('.chat-head')
+await page.waitForSelector('.group-info')
+await snap('7-group-info')
+const members = await page.locator('.member-name').allTextContents()
+if (members[0] !== 'You' && members[0] !== 'Robin Vale') fail('members order: ' + members.join('|'))
+await page.click('text=Back to chat')
+
+// Search: Ctrl+F opens it, a hit opens its chat at the message.
+await page.keyboard.press('Control+f')
+await page.waitForSelector('[aria-label="Search messages"]')
+await page.keyboard.type('free tomorrow')
+await page.waitForSelector('.hit')
+await snap('8-search')
+await page.click('.hit')
+await page.waitForSelector('.msg.found >> text=Are you free tomorrow?')
+
+// Hover takes the keyboard but never into the message box.
+await page.evaluate(() => {
+  Object.defineProperty(document, 'hasFocus', { value: () => false, configurable: true })
+  document.querySelector('[aria-label="Message"]').focus()
+  document.activeElement.blur()
+  document.documentElement.dispatchEvent(new PointerEvent('pointerenter'))
+})
+await page.waitForTimeout(400)
+const active = await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('aria-label'))
+if (active !== 'root') fail('hover focus went to ' + active)
+
+// A chat remembered under its LID opens under the phone number, and new messages reach it.
+await page.evaluate(() => localStorage.setItem('whatsapp.nav', JSON.stringify({ acct: 'a1', chat: '888000@lid' })))
+await page.reload()
+await page.waitForSelector('text=Are you free tomorrow?')
+const nav = await page.evaluate(() => JSON.parse(localStorage.getItem('whatsapp.nav')).chat)
+if (nav !== '15550000002@s.whatsapp.net') fail('LID chat not moved to the phone id: ' + nav)
+
+// Search: a new query cancels the one before.
+await page.keyboard.press('Control+f')
+await page.waitForSelector('[aria-label="Search messages"]')
+await page.fill('[aria-label="Search messages"]', 'cert')
+await page.keyboard.press('Enter')
+await page.waitForSelector('.hit')
+
+if (errors.length) fail('page errors: ' + errors.join(' | '))
+console.log(process.exitCode ? 'DONE with failures' : 'ALL OK')
+await browser.close()

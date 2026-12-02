@@ -1,0 +1,742 @@
+// The plugin's worker: the only part that talks to WhatsApp. It keeps one connection per linked
+// account, answers the panel's requests and posts what changes.
+import type { OrcaWorkerApi } from 'orca/worker'
+import type { AnyMessageContent, WAMessage } from 'baileys'
+import { randomBytes } from 'node:crypto'
+import { join } from 'node:path'
+import QRCode from 'qrcode'
+import { previewLine, userPart } from './convert.ts'
+import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
+import { Session } from './session.ts'
+import type { SessionHooks } from './session.ts'
+import { Transcriber } from './stt.ts'
+import { dataRoot, newKey } from './vault.ts'
+import { PER_CHAT } from './store.ts'
+
+const LIST_KEY = 'accounts'
+/** Pieces of a file the worker hands the panel: base64 stays under Orca's 1 MiB answer. */
+export const PART_BYTES = 600 * 1024
+/** The panel's save dialog takes up to 64 MiB. */
+export const MEDIA_MAX = 64 * 1024 * 1024
+const MEDIA_CACHE = 200 * 1024 * 1024
+/** Event payloads stay well under Orca's 256 KiB. */
+const EVENT_BYTES = 200 * 1024
+/** A panel renews its focus every 60 s: past this, it is gone (closed without saying so). */
+const FOCUS_MS = 90_000
+/** Answers stay under Orca's 1 MiB. */
+const ANSWER_BYTES = 900 * 1024
+const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v))
+
+type Saved = { id: string; label: string; storedIn: 'keychain' | 'storage' }
+
+const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length < 200
+/** Account ids name a folder: only the shape the worker makes. */
+const isAcct = (v: unknown): v is string => typeof v === 'string' && /^a[0-9a-f]{12}$/.test(v)
+const isJid = (v: unknown): v is string => isId(v) && /^[\w.:+-]+@(s\.whatsapp\.net|g\.us|lid)$/.test(v)
+function bad(message: string): never {
+  throw Object.assign(new Error(message), { code: 'invalid_params' })
+}
+
+/** The QR's modules as a bitset, row by row. */
+export function qrMatrix(text: string): QrMatrix {
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'L' })
+  const { size, data } = qr.modules
+  const bits = new Uint8Array(Math.ceil((size * size) / 8))
+  for (let i = 0; i < size * size; i++) if (data[i]) bits[i >> 3] |= 1 << (7 - (i & 7))
+  return { size, bits: Buffer.from(bits).toString('base64') }
+}
+
+/** "+39 333 1234567" style, from a jid or digits. */
+export function phoneLabel(jid: string): string {
+  const d = userPart(jid)
+  return /^\d{6,}$/.test(d) ? `+${d}` : d
+}
+
+let shutdown: (() => Promise<void>) | null = null
+export async function deactivate(): Promise<void> {
+  await shutdown?.()
+  shutdown = null
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  const log = (m: string) => orca.log(m)
+  const root = dataRoot()
+  const sessions = new Map<string, Session>()
+  const links = new Map<string, { session: Session; key: string; done: boolean }>()
+  const transcriber = new Transcriber(root, new URL('./stt-worker.mjs', import.meta.url), log)
+  /** The chat each visible panel shows: no notification for it, its new messages count as read. */
+  const focus = new Map<string, { acct: string; chat: string; at: number }>()
+
+  // ---------- posting, in batches ----------
+
+  const timers = new Map<string, NodeJS.Timeout>()
+  function later(key: string, ms: number, fn: () => void) {
+    if (timers.has(key)) return
+    timers.set(
+      key,
+      setTimeout(() => {
+        timers.delete(key)
+        fn()
+      }, ms)
+    )
+  }
+  const pending = new Map<string, { acct: string; chat: string; fresh: Map<string, Msg>; changed: Map<string, Msg> }>()
+  function postMessages() {
+    for (const [k, p] of pending) {
+      pending.delete(k)
+      for (const [event, map] of [
+        ['messages.new', p.fresh],
+        ['messages.changed', p.changed]
+      ] as const) {
+        let batch: Msg[] = []
+        let size = 0
+        const send = () => {
+          if (batch.length) orca.panels.post(event, { acct: p.acct, chat: p.chat, messages: batch })
+          batch = []
+          size = 0
+        }
+        for (const m of map.values()) {
+          const n = Buffer.byteLength(JSON.stringify(m))
+          if (n > EVENT_BYTES) continue
+          if (size + n > EVENT_BYTES) send()
+          batch.push(m)
+          size += n
+        }
+        send()
+      }
+    }
+  }
+  /** Only chats a panel has open get their messages posted; the rest show in the chat list. */
+  function watched(acct: string, chat: string): boolean {
+    for (const f of focus.values()) if (f.acct === acct && f.chat === chat && Date.now() - f.at < FOCUS_MS) return true
+    return false
+  }
+  function queueMessages(acct: string, chat: string, msgs: Msg[], fresh: boolean) {
+    if (!watched(acct, chat)) return
+    const k = `${acct}\n${chat}`
+    const p = pending.get(k) ?? { acct, chat, fresh: new Map(), changed: new Map() }
+    for (const m of msgs) {
+      if (fresh || p.fresh.has(m.id)) p.fresh.set(m.id, m)
+      else p.changed.set(m.id, m)
+    }
+    pending.set(k, p)
+    later('messages', 250, postMessages)
+  }
+
+  // ---------- accounts ----------
+
+  async function saved(): Promise<Saved[]> {
+    const v = (await orca.storage.get(LIST_KEY).catch(() => null)) as unknown
+    return Array.isArray(v) ? (v as Saved[]).filter((s) => s && isAcct(s.id)) : []
+  }
+  /** Changes to the account list run one after the other: a rename and a removal never cross. */
+  let listChain: Promise<unknown> = Promise.resolve()
+  function editList(change: (list: Saved[]) => Saved[]): Promise<void> {
+    const run = listChain.then(async () => {
+      await orca.storage.set(LIST_KEY, change(await saved()) as never)
+    })
+    listChain = run.catch(() => undefined)
+    return run
+  }
+
+  async function useKeychain(): Promise<boolean> {
+    try {
+      return (await orca.host.call('secrets.protection')).status === 'os-keyring'
+    } catch {
+      return false
+    }
+  }
+  async function keyOf(s: Saved): Promise<string | null> {
+    const v = s.storedIn === 'keychain' ? await orca.secrets.get(`key.${s.id}`) : ((await orca.storage.get(`key.${s.id}`)) as string | null)
+    return typeof v === 'string' ? v : null
+  }
+
+  async function accounts(): Promise<Account[]> {
+    return (await saved()).map((s) => {
+      const x = sessions.get(s.id)
+      return {
+        id: s.id,
+        label: s.label,
+        kind: x?.kind ?? 'personal',
+        phone: x?.phone ?? '',
+        name: x?.name ?? '',
+        status: x?.status ?? 'closed',
+        syncing: x?.syncing ?? false
+      }
+    })
+  }
+  const postAccounts = () => later('accounts', 200, () => void accounts().then((a) => orca.panels.post('accounts.changed', { accounts: a })))
+
+  function hooks(acct: string, link?: string): SessionHooks {
+    const linkUpdate = (u: Omit<LinkUpdate, 'linkId'>) => link && orca.panels.post('link.update', { linkId: link, ...u })
+    return {
+      changed: postAccounts,
+      qr: (qr) => linkUpdate({ status: 'waiting', qr: qrMatrix(qr) }),
+      pairingCode: (code) => linkUpdate({ status: 'waiting', code }),
+      linked: () => {
+        if (link) void finishLink(link).catch((e) => linkUpdate({ status: 'failed', error: (e as Error).message }))
+      },
+      ended: (reason, detail) => {
+        if (link && links.has(link)) {
+          const l = links.get(link)!
+          links.delete(link)
+          if (!l.done) {
+            void l.session.remove()
+            linkUpdate({ status: reason === 'expired' ? 'expired' : 'failed', error: detail })
+            return
+          }
+        }
+        if (reason === 'loggedOut') {
+          log(`account ${acct} was unlinked on the phone`)
+          void forget(acct)
+        }
+      },
+      chats: () => later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct })),
+      messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
+      incoming: (chat, msgs) => void notify(acct, chat, msgs)
+    }
+  }
+
+  async function startAll(): Promise<void> {
+    for (const s of await saved()) {
+      if (sessions.has(s.id)) continue
+      const key = await keyOf(s).catch(() => null)
+      if (!key) {
+        log(`account ${s.id}: no key found, it needs a new link`)
+        continue
+      }
+      const session = new Session(s.id, join(root, 'accounts', s.id), Buffer.from(key, 'base64'), log, hooks(s.id))
+      sessions.set(s.id, session)
+      session.start().catch((e) => log(`account ${s.id} did not start: ${(e as Error).message}`))
+    }
+    postAccounts()
+  }
+
+  async function finishLink(linkId: string): Promise<void> {
+    const l = links.get(linkId)
+    if (!l || l.done) return
+    l.done = true
+    const s = l.session
+    let keychain = false
+    try {
+      keychain = await useKeychain()
+      if (keychain) await orca.secrets.set(`key.${s.id}`, l.key)
+      else await orca.storage.set(`key.${s.id}`, l.key)
+      const label = s.kind === 'business' ? 'WhatsApp Business' : 'WhatsApp'
+      await editList((list) => [...list, { id: s.id, label, storedIn: keychain ? 'keychain' : 'storage' }])
+    } catch (e) {
+      // Not kept: unlink it from the phone and delete its key and files, or it lingers as a ghost.
+      if (links.get(linkId) === l) links.delete(linkId)
+      await orca.secrets.delete(`key.${s.id}`).catch(() => undefined)
+      await orca.storage.delete(`key.${s.id}`).catch(() => undefined)
+      await s.remove().catch(() => undefined)
+      throw e
+    }
+    sessions.set(s.id, s)
+    // From now on the session reports as an account (its link hooks keep only the link's first open).
+    if (links.get(linkId) === l) links.delete(linkId)
+    orca.panels.post('link.update', { linkId, status: 'linked', accountId: s.id })
+    // The same phone linked before: that link is dead on the phone. Dropped only now, once the new
+    // one is safely kept.
+    for (const old of await saved()) {
+      const o = sessions.get(old.id)
+      if (old.id !== s.id && o && o.phone && o.phone === s.phone) await forget(old.id)
+    }
+    postAccounts()
+  }
+
+  async function forget(acct: string): Promise<void> {
+    const s = sessions.get(acct)
+    sessions.delete(acct)
+    await s?.remove().catch((e) => log(`account files not removed: ${(e as Error).message}`))
+    await editList((list) => list.filter((x) => x.id !== acct))
+    await orca.secrets.delete(`key.${acct}`).catch(() => undefined)
+    await orca.storage.delete(`key.${acct}`).catch(() => undefined)
+    for (const k of [...media.keys()]) if (k.startsWith(`${acct}/`)) dropMedia(k)
+    postAccounts()
+  }
+
+  function session(acct: unknown): Session {
+    if (!isAcct(acct)) bad('acct is required')
+    const s = sessions.get(acct)
+    if (!s) throw Object.assign(new Error('This account is not linked any more.'), { code: 'not_found' })
+    return s
+  }
+
+  // ---------- names ----------
+
+  function nameOf(s: Session, jid: string): string {
+    if (jid === s.me) return 'You'
+    const chat = s.store.meta.chats[jid]
+    if (jid.endsWith('@g.us')) return chat?.name || s.store.meta.groups[jid]?.subject || 'Group'
+    const c = s.store.meta.contacts[jid]
+    if (c?.name) return c.name
+    if (c?.verified) return c.verified
+    if (chat?.name) return chat.name
+    if (c?.notify) return jid.endsWith('@lid') ? `~ ${c.notify}` : `${phoneLabel(jid)} ~ ${c.notify}`
+    return jid.endsWith('@lid') ? 'Unknown' : phoneLabel(jid)
+  }
+  function names(s: Session, jids: Iterable<string | null | undefined>): Names {
+    const out: Names = {}
+    for (const j of jids) if (j && !(j in out)) out[j] = nameOf(s, j)
+    return out
+  }
+  function msgJids(m: Msg): string[] {
+    return [m.from, m.quoted?.from ?? null, ...m.mentions, ...m.reactions.flatMap((r) => r.from)].filter((x): x is string => !!x)
+  }
+
+  // ---------- notifications ----------
+
+  const burst = new Map<string, number[]>()
+  async function notify(acct: string, chat: string, msgs: WAMessage[]): Promise<void> {
+    const s = sessions.get(acct)
+    if (!s) return
+    const meta = s.store.meta.chats[chat]
+    const now = Date.now() / 1000
+    if (meta && (meta.muteUntil === -1 || meta.muteUntil > now)) return
+    for (const f of focus.values()) {
+      if (f.acct === acct && f.chat === chat && Date.now() - f.at < FOCUS_MS) {
+        // Open in a visible panel: read, as WhatsApp Web does.
+        void s.markRead(chat)
+        return
+      }
+    }
+    const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < 10_000)
+    const many = (await saved()).length > 1
+    for (const m of msgs.slice(-3)) {
+      if (times.length >= 3) break
+      times.push(Date.now())
+      const msg = s.msg(chat, m)
+      const group = chat.endsWith('@g.us')
+      const title = (group ? nameOf(s, chat) : msg.from ? nameOf(s, msg.from) : 'WhatsApp').slice(0, 100) + (many ? ` · ${(await saved()).find((x) => x.id === acct)?.label ?? ''}` : '')
+      const line = previewLine(msg) || 'New message'
+      const body = (group && msg.from ? `${nameOf(s, msg.from)}: ${line}` : line).replace(/@(\d{5,})/g, (all, d) => {
+        const j = msg.mentions.find((x) => userPart(x) === d)
+        return j ? `@${nameOf(s, j)}` : all
+      })
+      try {
+        await orca.host.call('notifications.show', { title: title.slice(0, 120), body: body.slice(0, 1000) })
+      } catch (e) {
+        log(`notification failed: ${(e as Error).message}`)
+      }
+    }
+    burst.set(acct, times)
+  }
+
+  // ---------- media ----------
+
+  const media = new Map<string, { buf: Buffer; mime: string; at: number }>()
+  let mediaBytes = 0
+  function dropMedia(k: string) {
+    const m = media.get(k)
+    if (m) mediaBytes -= m.buf.length
+    media.delete(k)
+  }
+  const loadingMedia = new Map<string, Promise<{ buf: Buffer; mime: string }>>()
+  async function mediaOf(s: Session, chat: string, id: string): Promise<{ buf: Buffer; mime: string }> {
+    const k = `${s.id}/${chat}/${id}`
+    const hit = media.get(k)
+    if (hit) {
+      hit.at = Date.now()
+      return hit
+    }
+    let p = loadingMedia.get(k)
+    if (!p) {
+      p = (async () => {
+        const m = await s.keyOf(chat, id)
+        const msg = s.msg(chat, m)
+        if (!msg.media) bad('This message has no file')
+        if (msg.media.size > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 64 MB). Open it on the phone.'), { code: 'invalid_params' })
+        const buf = await s.download(m)
+        if (buf.length > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 64 MB).'), { code: 'invalid_params' })
+        const entry = { buf, mime: msg.media.mime, at: Date.now() }
+        media.set(k, entry)
+        mediaBytes += buf.length
+        for (const [key, v] of [...media.entries()].sort((a, b) => a[1].at - b[1].at)) {
+          if (mediaBytes <= MEDIA_CACHE) break
+          if (key !== k) {
+            mediaBytes -= v.buf.length
+            media.delete(key)
+          }
+        }
+        return entry
+      })().finally(() => loadingMedia.delete(k))
+      loadingMedia.set(k, p)
+    }
+    return p
+  }
+
+  // ---------- uploads ----------
+
+  type Upload = {
+    acct: string
+    chat: string
+    name: string
+    mime: string
+    size: number
+    caption: string
+    replyTo?: string
+    asDocument: boolean
+    thumb?: Buffer
+    seconds?: number
+    width?: number
+    height?: number
+    parts: Buffer[]
+    got: number
+    timer: NodeJS.Timeout
+  }
+  const uploads = new Map<string, Upload>()
+
+  function contentOf(u: Upload, buf: Buffer): AnyMessageContent {
+    const caption = u.caption || undefined
+    const thumb = u.thumb ? { jpegThumbnail: u.thumb.toString('base64') } : {}
+    if (!u.asDocument) {
+      if (/^image\/(jpeg|png|webp)$/.test(u.mime) && buf.length <= 16 * 1024 * 1024) {
+        return { image: buf, caption, mimetype: u.mime === 'image/jpeg' ? 'image/jpeg' : u.mime, ...thumb, ...(u.width ? { width: u.width, height: u.height } : {}) } as AnyMessageContent
+      }
+      if (u.mime === 'video/mp4' && buf.length <= 64 * 1024 * 1024) return { video: buf, caption, mimetype: 'video/mp4', ...thumb, ...(u.seconds ? { seconds: Math.round(u.seconds) } : {}) } as AnyMessageContent
+      if (/^audio\/(mpeg|mp4|aac|ogg|amr)/.test(u.mime) && buf.length <= 16 * 1024 * 1024) return { audio: buf, mimetype: u.mime, seconds: Math.max(1, Math.round(u.seconds ?? 1)) } as AnyMessageContent
+    }
+    return { document: buf, mimetype: u.mime || 'application/octet-stream', fileName: u.name, caption, ...thumb } as AnyMessageContent
+  }
+
+  // ---------- handlers ----------
+
+  orca.panels.handle('accounts.list', async () => ({ accounts: await accounts() }))
+
+  orca.panels.handle('account.rename', async ({ id, label }) => {
+    if (!isAcct(id) || typeof label !== 'string' || !label.trim() || label.length > 60) bad('A name of 1-60 characters')
+    await editList((list) => list.map((s) => (s.id === id ? { ...s, label: label.trim() } : s)))
+    postAccounts()
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('account.remove', async ({ id }) => {
+    if (!isAcct(id)) bad('id is required')
+    await forget(id)
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('link.start', async (input) => {
+    const phone = input?.phone ? String(input.phone).replace(/\D/g, '') : null
+    if (phone !== null && (phone.length < 8 || phone.length > 15)) bad('The phone number with the country code, digits only')
+    // One link at a time: a new one replaces the one not finished.
+    for (const [id, l] of links) {
+      links.delete(id)
+      if (!l.done) await l.session.remove()
+    }
+    const linkId = randomBytes(8).toString('hex')
+    const acct = `a${randomBytes(6).toString('hex')}`
+    const key = newKey()
+    const s = new Session(acct, join(root, 'accounts', acct), Buffer.from(key, 'base64'), log, hooks(acct, linkId), phone)
+    links.set(linkId, { session: s, key, done: false })
+    s.start().catch((e) => {
+      links.delete(linkId)
+      orca.panels.post('link.update', { linkId, status: 'failed', error: (e as Error).message })
+    })
+    return { linkId }
+  })
+
+  orca.panels.handle('link.cancel', async ({ linkId }) => {
+    const l = links.get(String(linkId))
+    links.delete(String(linkId))
+    if (l && !l.done) await l.session.remove()
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('chats.list', async ({ acct }) => {
+    const s = session(acct)
+    const now = Date.now() / 1000
+    const rows: ChatRow[] = Object.values(s.store.meta.chats)
+      .filter((c) => c.t > 0 || c.id.endsWith('@g.us'))
+      .filter((c) => !c.id.endsWith('@broadcast') && !c.id.endsWith('@newsletter'))
+      .map((c) => ({
+        id: c.id,
+        name: nameOf(s, c.id),
+        group: c.id.endsWith('@g.us'),
+        unread: c.unread,
+        t: c.t,
+        archived: c.archived,
+        pinned: c.pinned > 0,
+        muted: c.muteUntil === -1 || c.muteUntil > now,
+        readOnly: c.readOnly,
+        last: c.last ? { fromMe: c.last.fromMe, from: c.last.from, text: c.last.text.slice(0, 200), kind: c.last.kind } : null
+      }))
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (s.store.meta.chats[b.id].pinned - s.store.meta.chats[a.id].pinned) || b.t - a.t)
+    // Thousands of chats: the oldest go, so the answer stays under Orca's 1 MiB.
+    let shown = rows
+    const answer = () => ({ chats: shown, names: names(s, shown.flatMap((r) => [r.id, r.last?.from])), me: s.me })
+    while (shown.length > 50 && bytes(answer()) > ANSWER_BYTES) shown = shown.slice(0, Math.floor(shown.length * 0.8))
+    return answer()
+  })
+
+  orca.panels.handle('messages.load', async ({ acct, chat, before }) => {
+    const s = session(acct)
+    if (!isJid(chat)) bad('chat is required')
+    chat = s.store.canon(chat)
+    const list = await s.store.messages(chat)
+    let end = list.length
+    if (before) {
+      const i = list.findIndex((m) => m.key.id === before)
+      end = i < 0 ? 0 : i
+      // Nothing older here: ask the phone (it answers through the history sync, later). A chat
+      // already at the kept maximum would drop what comes, so it is not asked.
+      if (end === 0 && list.length < PER_CHAT) await s.askOlder(chat).catch((e) => log(`older messages not asked: ${(e as Error).message}`))
+    }
+    let start = Math.max(0, end - 60)
+    let messages = list.slice(start, end).map((m) => s.msg(chat, m))
+    // Pictures and long texts can make 60 messages heavy: fewer, under Orca's 1 MiB answer.
+    while (messages.length > 5 && bytes(messages) > ANSWER_BYTES) {
+      messages = messages.slice(Math.ceil(messages.length / 3))
+      start = end - messages.length
+    }
+    const more = start > 0 || (s.status === 'open' && list.length < PER_CHAT)
+    return { chat, messages, more, names: names(s, [chat, ...messages.flatMap(msgJids)]) }
+  })
+
+  orca.panels.handle('message.send', async ({ acct, chat, text, replyTo, mentions }) => {
+    const s = session(acct)
+    if (!isJid(chat)) bad('chat is required')
+    chat = s.store.canon(chat)
+    if (typeof text !== 'string' || !text.trim() || text.length > 60_000) bad('Text of 1-60000 characters')
+    const ments = Array.isArray(mentions) ? mentions.filter(isJid).slice(0, 256) : []
+    return s.send(chat, { text, ...(ments.length ? { mentions: ments } : {}) }, isId(replyTo) ? replyTo : undefined)
+  })
+
+  orca.panels.handle('message.react', async ({ acct, chat, id, emoji }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id) || typeof emoji !== 'string' || emoji.length > 32) bad('chat, id and emoji are required')
+    chat = s.store.canon(chat)
+    const m = await s.keyOf(chat, id)
+    await s.ready().sendMessage(chat, { react: { text: emoji, key: m.key } })
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('message.delete', async ({ acct, chat, id }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id)) bad('chat and id are required')
+    chat = s.store.canon(chat)
+    const m = await s.keyOf(chat, id)
+    if (!m.key.fromMe) bad('Only your own messages can be deleted for everyone')
+    await s.ready().sendMessage(chat, { delete: m.key })
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('message.edit', async ({ acct, chat, id, text }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id) || typeof text !== 'string' || !text.trim() || text.length > 60_000) bad('chat, id and text are required')
+    chat = s.store.canon(chat)
+    const m = await s.keyOf(chat, id)
+    if (!m.key.fromMe) bad('Only your own messages can be edited')
+    await s.ready().sendMessage(chat, { text, edit: m.key })
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('chat.read', async ({ acct, chat }) => {
+    const s = session(acct)
+    if (!isJid(chat)) bad('chat is required')
+    chat = s.store.canon(chat)
+    await s.markRead(chat)
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('chat.focus', async (input, { panel }) => {
+    const s = input && isId(input.acct) ? sessions.get(input.acct) : undefined
+    if (s && input && isJid(input.chat)) focus.set(panel.id, { acct: input.acct, chat: s.store.canon(input.chat), at: Date.now() })
+    else focus.delete(panel.id)
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('chat.start', async ({ acct, phone }) => {
+    const s = session(acct)
+    const digits = String(phone ?? '').replace(/\D/g, '')
+    if (digits.length < 6 || digits.length > 15) bad('The phone number with the country code')
+    const [hit] = (await s.ready().onWhatsApp(digits)) ?? []
+    if (!hit?.exists) throw Object.assign(new Error('This number is not on WhatsApp.'), { code: 'not_found' })
+    const chat = s.store.canon(hit.jid)
+    s.store.chat(chat)
+    s.store.touch()
+    return { chat }
+  })
+
+  orca.panels.handle('media.get', async ({ acct, chat, id, part }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id) || !Number.isInteger(part) || part < 0) bad('chat, id and part are required')
+    chat = s.store.canon(chat)
+    const { buf, mime } = await mediaOf(s, chat, id)
+    const parts = Math.max(1, Math.ceil(buf.length / PART_BYTES))
+    if (part >= parts) bad('No such part')
+    return { mime, size: buf.length, parts, data: buf.subarray(part * PART_BYTES, (part + 1) * PART_BYTES).toString('base64') }
+  })
+
+  orca.panels.handle('upload.start', async (input) => {
+    const s = session(input.acct)
+    if (!isJid(input.chat)) bad('chat is required')
+    const chat = s.store.canon(input.chat)
+    if (!Number.isInteger(input.size) || input.size <= 0 || input.size > MEDIA_MAX) bad('Files up to 64 MB')
+    if (typeof input.name !== 'string' || !input.name || input.name.length > 255) bad('A file name is required')
+    const id = randomBytes(8).toString('hex')
+    const u: Upload = {
+      acct: s.id,
+      chat,
+      name: input.name,
+      mime: typeof input.mime === 'string' && input.mime.length < 120 ? input.mime : 'application/octet-stream',
+      size: input.size,
+      caption: typeof input.caption === 'string' ? input.caption.slice(0, 4000) : '',
+      replyTo: isId(input.replyTo) ? input.replyTo : undefined,
+      asDocument: !!input.asDocument,
+      thumb: typeof input.thumb === 'string' && input.thumb.length < 60_000 ? Buffer.from(input.thumb, 'base64') : undefined,
+      seconds: typeof input.seconds === 'number' && input.seconds > 0 ? input.seconds : undefined,
+      width: Number.isInteger(input.width) ? input.width : undefined,
+      height: Number.isInteger(input.height) ? input.height : undefined,
+      parts: [],
+      got: 0,
+      timer: setTimeout(() => uploads.delete(id), 10 * 60_000)
+    }
+    uploads.set(id, u)
+    return { uploadId: id }
+  })
+
+  orca.panels.handle('upload.part', async ({ uploadId, index, data }) => {
+    const u = uploads.get(String(uploadId))
+    if (!u) bad('This upload is not open any more')
+    if (index !== u.parts.length || typeof data !== 'string') bad('Parts must come in order')
+    const buf = Buffer.from(data, 'base64')
+    if (u.got + buf.length > u.size) bad('More data than the file size')
+    u.parts.push(buf)
+    u.got += buf.length
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('upload.finish', async ({ uploadId }) => {
+    const u = uploads.get(String(uploadId))
+    if (!u) bad('This upload is not open any more')
+    uploads.delete(String(uploadId))
+    clearTimeout(u.timer)
+    if (u.got !== u.size) bad('The file did not arrive whole')
+    const s = session(u.acct)
+    return s.send(u.chat, contentOf(u, Buffer.concat(u.parts)), u.replyTo)
+  })
+
+  orca.panels.handle('upload.cancel', async ({ uploadId }) => {
+    const u = uploads.get(String(uploadId))
+    if (u) clearTimeout(u.timer)
+    uploads.delete(String(uploadId))
+    return { ok: true as const }
+  })
+
+  const sttJobs = new Set<string>()
+  orca.panels.handle('stt.run', async ({ acct, chat, id }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id)) bad('chat and id are required')
+    chat = s.store.canon(chat)
+    const key = `${chat}/${id}`
+    const known = s.store.meta.transcripts[key]
+    if (known !== undefined) return { text: known }
+    const m = await s.keyOf(chat, id)
+    const msg = s.msg(chat, m)
+    if ((msg.kind !== 'voice' && msg.kind !== 'audio') || !/ogg|opus/.test(msg.media?.mime ?? '')) bad('Only voice messages can be transcribed')
+    const job = `${s.id}/${key}`
+    if (sttJobs.has(job)) return { text: null }
+    sttJobs.add(job)
+    // The first run downloads the model, longer than a request may wait: the answer comes as an event.
+    void (async () => {
+      try {
+        const { buf } = await mediaOf(s, chat, id)
+        const text = await transcriber.transcribe(buf, (stage, percent) => orca.panels.post('stt.progress', { acct: s.id, id, stage, percent }))
+        if (sessions.get(s.id) !== s) return
+        s.store.meta.transcripts[key] = text
+        s.store.touch()
+        orca.panels.post('stt.done', { acct: s.id, chat, id, text, error: null })
+        queueMessages(s.id, chat, [s.msg(chat, m)], false)
+      } catch (e) {
+        log(`transcription failed: ${(e as Error).message}`)
+        orca.panels.post('stt.done', { acct: s.id, chat, id, text: null, error: (e as Error).message })
+      } finally {
+        sttJobs.delete(job)
+      }
+    })()
+    return { text: null }
+  })
+
+  orca.panels.handle('group.info', async ({ acct, chat }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !chat.endsWith('@g.us')) bad('A group is required')
+    chat = s.store.canon(chat)
+    const g = await s.group(chat)
+    return { ...g, names: names(s, [g.owner, ...g.participants.map((p) => p.id)]) }
+  })
+
+  const avatars = new Map<string, { data: string | null; at: number }>()
+  const AVATAR_TTL = 6 * 3600_000
+  orca.panels.handle('avatars.get', async ({ acct, ids }) => {
+    const s = session(acct)
+    const list = Array.isArray(ids) ? ids.filter(isJid).slice(0, 30) : []
+    const out: Record<string, string | null> = {}
+    let i = 0
+    const work = async () => {
+      while (i < list.length) {
+        const jid = list[i++]
+        const k = `${s.id}/${jid}`
+        const hit = avatars.get(k)
+        if (hit && Date.now() - hit.at < AVATAR_TTL) {
+          out[jid] = hit.data
+          continue
+        }
+        let data: string | null = null
+        try {
+          const url = await s.avatar(jid)
+          if (url && new URL(url).protocol === 'https:') {
+            const res = await fetch(url)
+            const type = res.headers.get('content-type') ?? ''
+            if (res.ok && type.startsWith('image/')) {
+              const buf = Buffer.from(await res.arrayBuffer())
+              if (buf.length < 30_000) data = `data:${type.split(';')[0]};base64,${buf.toString('base64')}`
+            }
+          }
+        } catch {
+          // no picture, or not visible to this account
+        }
+        if (s.status === 'open') avatars.set(k, { data, at: Date.now() })
+        out[jid] = data
+      }
+    }
+    await Promise.all([work(), work(), work()])
+    // 30 pictures of up to 30 KB stay under 1 MiB; this is only a guard.
+    for (const k of Object.keys(out)) if (bytes(out) > ANSWER_BYTES) out[k] = null
+    return out
+  })
+
+  /** Rises on every search of an account: an older scan stops (a panel's cancel may not reach here). */
+  const searchGen = new Map<string, number>()
+  orca.panels.handle('search.run', async ({ acct, query }, { signal }) => {
+    const s = session(acct)
+    const gen = (searchGen.get(s.id) ?? 0) + 1
+    searchGen.set(s.id, gen)
+    const q = String(query ?? '').trim().toLowerCase()
+    if (q.length < 2 || q.length > 200) bad('At least 2 characters')
+    const hits: SearchHit[] = []
+    for await (const [chat, list] of s.store.allMessages()) {
+      // A newer search (or a closed panel) ends this one.
+      if (signal.aborted || searchGen.get(s.id) !== gen) throw Object.assign(new Error('cancelled'), { code: 'cancelled' })
+      for (let i = list.length - 1; i >= 0 && hits.length < 100; i--) {
+        const msg = s.msg(chat, list[i])
+        const hay = `${msg.text}\n${msg.media?.name ?? ''}\n${msg.transcript ?? ''}`.toLowerCase()
+        // Results carry no pictures and short texts: 100 of them stay well under 1 MiB.
+        if (hay.includes(q)) hits.push({ chat, msg: { ...msg, thumb: null, text: msg.text.slice(0, 300), transcript: msg.transcript?.slice(0, 300) ?? null, quoted: null } })
+      }
+      if (hits.length >= 100) break
+    }
+    hits.sort((a, b) => b.msg.t - a.msg.t)
+    return { hits, names: names(s, hits.flatMap((h) => [h.chat, ...msgJids(h.msg)])) }
+  })
+
+  shutdown = async () => {
+    for (const t of timers.values()) clearTimeout(t)
+    for (const l of links.values()) if (!l.done) await l.session.remove().catch(() => undefined)
+    await Promise.all([...sessions.values()].map((s) => s.stop().catch(() => undefined)))
+    await transcriber.stop()
+  }
+
+  void startAll()
+}

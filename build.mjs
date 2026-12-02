@@ -1,0 +1,69 @@
+// Bundles the worker and its libraries into dist/: Orca installs a plugin from Git and never runs
+// npm, so the committed dist/*.mjs files are what runs.
+import { build } from 'esbuild'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+/**
+ * Transformers.js loads onnxruntime-node and sharp (native binaries) with a require of its own.
+ * Here it gets onnxruntime-web (WebAssembly, the same API) and no sharp (images are not used).
+ */
+const noNative = {
+  name: 'no-native',
+  setup(b) {
+    b.onLoad({ filter: /transformers\.node\.mjs$/ }, async (a) => ({
+      contents:
+        "import * as __ortWeb from 'onnxruntime-web';\n" +
+        (await readFile(a.path, 'utf8')).replace(/requireFromHere\("onnxruntime-node"\)/g, '__ortWeb').replace(/requireFromHere\("sharp"\)/g, 'null')
+          // A model class name (unused here) that GitHub's secret scanning reads as a Mistral API key.
+          .replace(/\bMistral3ForConditionalGeneration\b/g, 'Mistral3$$ForConditionalGeneration'),
+      loader: 'js',
+      resolveDir: a.path.replace(/[/\\][^/\\]*$/, '')
+    }))
+  }
+}
+
+// The runtime that stt.ts downloads must be the one the bundle's JavaScript expects.
+const ort = JSON.parse(await readFile('node_modules/onnxruntime-web/package.json', 'utf8')).version
+if (!(await readFile('src/stt.ts', 'utf8')).includes(`const ORT_VERSION = '${ort}'`)) throw new Error(`src/stt.ts must pin ORT_VERSION to ${ort} (and its file hashes)`)
+
+const result = await build({
+  entryPoints: { worker: 'src/worker.ts', 'stt-worker': 'src/stt-worker.ts' },
+  outdir: 'dist',
+  outExtension: { '.js': '.mjs' },
+  bundle: true,
+  splitting: false,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+  plugins: [noNative],
+  // Optional helpers of Baileys and transformers that the plugin does not use.
+  external: ['sharp', 'jimp', 'link-preview-js', 'audio-decode', 'onnxruntime-node'],
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  logLevel: 'warning',
+  legalComments: 'none',
+  // Not minified: readable in a review, and no mangled names that look like API keys to secret scanners.
+  minify: false,
+  metafile: true
+})
+
+/** The licence of every package inside the bundles, in full: they ship with the plugin. */
+async function notices() {
+  const roots = new Set()
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const m = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(input)
+    if (m) roots.add(m[1])
+  }
+  const parts = []
+  for (const root of [...roots].sort()) {
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+    const files = (await readdir(root)).filter((f) => /^(licen[cs]e|copying|notice)/i.test(f))
+    const texts = await Promise.all(files.map((f) => readFile(join(root, f), 'utf8')))
+    parts.push(`${'='.repeat(78)}\n${pkg.name}@${pkg.version} (${pkg.license ?? 'see below'})\n${pkg.repository?.url ?? pkg.homepage ?? ''}\n\n${texts.join('\n\n') || '(no licence file in the package)'}\n`)
+  }
+  await writeFile(
+    'dist/THIRD-PARTY-LICENSES.txt',
+    `The files in dist/ bundle the packages below (versions fixed by package-lock.json).\nThe whole plugin is distributed under the GNU GPL v3 (see LICENSE), because it includes libsignal.\n\n${parts.join('\n')}`
+  )
+}
+await notices()

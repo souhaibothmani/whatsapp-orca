@@ -1,0 +1,20 @@
+{
+  "name": "whatsapp-orca",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --experimental-transform-types --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "baileys": "7.0.0",
+    "ogg-opus-decoder": "1.7.5",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "esbuild": "0.25.10"
+  }
+}

@@ -1,0 +1,120 @@
+# WhatsApp for Orca
+
+WhatsApp and WhatsApp Business in Orca's right sidebar. The panel links to your phone as a linked
+device, the way WhatsApp Web does: scan a QR code (or type a code on the phone) and your chats are
+here. The phone stays the main device.
+
+> This uses WhatsApp Web's own protocol through [Baileys](https://github.com/WhiskeySockets/Baileys),
+> an unofficial library. WhatsApp does not allow third-party clients, and it can, rarely, block a
+> number that uses one. Use it knowing that.
+
+## What it does
+
+1. **Link**: QR code, or "Link with phone number" (an 8-character code to type on the phone).
+   Several accounts can be linked (for example WhatsApp and WhatsApp Business); the name at the top
+   switches between them, renames them and unlinks them.
+2. **Chats**: newest first, pinned on top, unread counts, muted chats (no notifications), archived
+   chats folded at the bottom. Filters: All, Unread, Groups. The pencil starts a chat with a number.
+3. **Chat**: messages as bubbles, with WhatsApp's formatting (`*bold*`, `_italic_`, `~strike~`,
+   ``` `code` ```, quotes), links, mentions, replies, forwarded marks, reactions, edits, deleted
+   messages, ticks (sent, delivered, read), polls, locations, contacts and group events.
+   - **Groups**: sender names in colour; the header opens the group: description and members,
+     admins first. Type `@` to mention a member (they are notified).
+   - **Photos and stickers** load by themselves (up to 4 MB); a click opens a photo over the panel.
+     **Videos** and **GIFs** play in the chat.
+   - **Voice messages** play (speed 1×, 1.5×, 2×). **Transcribe** turns one into text, on this
+     computer: no audio leaves it (see below).
+   - **Documents**: a card with name, size and the first page when WhatsApp gives one. Save opens
+     Orca's save dialog; text files (txt, csv, json…) and pictures also preview in the panel.
+   - Hover a message to react, reply, copy, edit or delete your own (for everyone), or save its file.
+     Arrow Up in the empty box edits your last message (within 15 minutes).
+   - **Send**: Enter sends, Shift+Enter adds a line. The paperclip (or paste, or drop) attaches up to
+     10 files of any type, up to 64 MB each; photos and MP4 videos go as photos and videos unless
+     you tick "As file". The text goes with the first file.
+4. **Search**: Cmd+F (Ctrl+F) or the magnifier searches the messages kept here: text, captions, file
+   names and transcripts. A result opens its chat at the message. The panel takes the keyboard when
+   the pointer rests on it, so Cmd+F works without a click first (never into the message box).
+5. **Notifications**: a desktop notification for each new message (at most three in ten seconds),
+   except muted chats and the chat open in a visible panel, which counts as read. The panel stays
+   "offline" to WhatsApp, so the phone keeps showing its own notifications.
+
+## Transcription on this computer
+
+The first **Transcribe** downloads, once, to the plugin's data folder:
+
+- ONNX Runtime's WebAssembly build (14 MB, from jsDelivr, checked against fixed SHA-256 hashes);
+- the Whisper "small" model, quantized (about 250 MB, from Hugging Face, fixed to one revision).
+
+Whisper then runs in a thread of the plugin's worker, on up to 4 CPU cores: a minute of speech
+takes some seconds. It finds the language by itself. The model leaves memory after five minutes
+without a voice message. Only voice messages (Ogg Opus, what WhatsApp records) can be transcribed.
+
+## Where things are kept
+
+- The list of accounts: Orca's plugin storage.
+- One random key per account: Orca's secrets (the OS keychain; plugin storage when the machine has
+  no keychain).
+- The session keys, chat list, contacts and the newest 1,000 messages of each chat: files sealed
+  with AES-256-GCM under that key, in
+  - macOS: `~/Library/Application Support/whatsapp-orca/`
+  - Linux: `~/.local/share/whatsapp-orca/`
+  - Windows: `%APPDATA%\whatsapp-orca\`
+- Pictures and files you open stay in memory only (up to 200 MB in the worker, 150 MB in the panel).
+
+Unlinking an account (switcher → bin) removes the device from the phone and deletes its files.
+When the account is not connected at that moment, the files go but the phone still lists the
+device: remove it there too (Settings → Linked devices).
+Removing the plugin in Orca does not delete the folder above: delete it by hand if you want.
+
+Older messages: the phone sends its recent history when you link. "Load older messages" asks the
+phone for more, 50 at a time; they arrive a moment later.
+
+## Install and update
+
+In Orca: Settings → Plugins → Git URL → `souhaibothmani/whatsapp-orca`. To update (keeps your
+accounts), in a terminal on the machine that runs Orca:
+
+```sh
+orca plugin update souhaibothmani.whatsapp-orca
+```
+
+Do **not** use Remove to update: it deletes the plugin's storage and secrets (the account list and
+keys), so every account must be linked again.
+
+## How it works
+
+- `src/worker.ts`: the plugin's worker, the only part that talks to WhatsApp. It answers the
+  panel's requests and posts what changes, in batches (Orca caps events at 256 KiB, 200 per 10 s).
+- `src/session.ts`: one WhatsApp connection per account (Baileys), reconnecting with back-off;
+  it fills the store from the phone's history and live events.
+- `src/store.ts`, `src/auth.ts`, `src/vault.ts`: the sealed files.
+- `src/convert.ts`: WhatsApp's messages to the panel's shape.
+- `src/stt.ts`, `src/stt-worker.ts`: the transcription thread (Ogg Opus decoding, Whisper).
+- `panel/`: the screens, plain DOM in Orca's sandboxed frame, coloured from the `--orca-*` theme.
+  The frame has no network: files come from the worker in pieces of 600 KB, uploads go to it in
+  pieces of 45 KB (Orca caps a panel request at 66,560 bytes).
+
+Orca installs a plugin from Git and never runs npm, so the worker and its libraries are bundled
+into `dist/worker.mjs` and `dist/stt-worker.mjs`, which are committed. After changing `src/`:
+
+```sh
+npm install --ignore-scripts
+npm run build
+```
+
+## Develop
+
+```sh
+npm test                                                   # logic + worker parts
+npx tsc -p .                                               # types, against .orca/types
+python3 -m http.server 8767 --bind 127.0.0.1 --directory .
+CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/   # the real panel, headless
+XDG_DATA_HOME=/tmp/wa node dev/smoke.mjs                   # the built worker gets a real QR (never links)
+```
+
+All names and numbers in `dev/` and `test/` are invented.
+
+## License
+
+GPL-3.0-or-later (see `LICENSE`). The bundled worker includes libsignal, which is GPL-3.0, so the
+plugin as a whole is too. The licences of every bundled package are in `dist/THIRD-PARTY-LICENSES.txt`.
