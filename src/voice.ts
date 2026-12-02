@@ -157,8 +157,8 @@ ObjC.import('Foundation')
 ObjC.import('AVFoundation')
 function run(argv) {
   const out = argv[0], stopFile = argv[1], maxSeconds = Number(argv[2])
-  // 2 = denied, 1 = restricted: recording would only give silence.
-  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType($.AVMediaTypeAudio)
+  // 'soun' is AVMediaTypeAudio. 2 = denied, 1 = restricted: recording would only give silence.
+  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType('soun')
   if (allowed === 1 || allowed === 2) return 'ERROR no microphone permission'
   const settings = $.NSMutableDictionary.alloc.init
   settings.setObjectForKey($.NSNumber.numberWithUnsignedInt(1819304813), 'AVFormatIDKey')

@@ -187778,7 +187778,7 @@ var Session = class {
     chat = this.store.canon(chat);
     const sock = this.ready();
     const quoted = quotedId ? await this.store.find(chat, quotedId) : void 0;
-    const sent = await sock.sendMessage(chat, content2, quoted ? { quoted } : {});
+    const sent = await sock.sendMessage(chat, content2, { ...quoted ? { quoted } : {}, mediaUploadTimeoutMs: 12e4 });
     if (!sent) throw new Error("WhatsApp did not take the message");
     await this.store.add(chat, [sent]);
     await this.noteLast(chat);
@@ -188090,8 +188090,8 @@ ObjC.import('Foundation')
 ObjC.import('AVFoundation')
 function run(argv) {
   const out = argv[0], stopFile = argv[1], maxSeconds = Number(argv[2])
-  // 2 = denied, 1 = restricted: recording would only give silence.
-  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType($.AVMediaTypeAudio)
+  // 'soun' is AVMediaTypeAudio. 2 = denied, 1 = restricted: recording would only give silence.
+  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType('soun')
   if (allowed === 1 || allowed === 2) return 'ERROR no microphone permission'
   const settings = $.NSMutableDictionary.alloc.init
   settings.setObjectForKey($.NSNumber.numberWithUnsignedInt(1819304813), 'AVFormatIDKey')
@@ -188731,6 +188731,7 @@ ${chat}`;
         else reject(new Error(m2.error || "The voice message could not be encoded"));
       });
       w.once("error", (e) => reject(e));
+      w.once("exit", (code) => reject(new Error(`The voice message could not be encoded (${code})`)));
       w.postMessage({ samples, rate });
     });
   }
@@ -188766,44 +188767,47 @@ ${chat}`;
       return { recId };
     })
   );
-  orca.panels.handle(
-    "voice.stop",
-    ({ recId, send, replyTo }, { panel }) => inTurn(async () => {
+  const NOT_SENT = "Press Send to try again.";
+  async function sendVoice(panelId, kept, replyTo) {
+    const s = session(kept.acct);
+    try {
+      const msg = await s.send(kept.chat, { audio: kept.audio, mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: kept.seconds, waveform: kept.waveform }, isId(replyTo) ? replyTo : void 0);
+      unsent.delete(panelId);
+      return { msg };
+    } catch (e) {
+      unsent.set(panelId, kept);
+      throw Object.assign(new Error(`The voice message was not sent: ${e.message}. ${NOT_SENT}`), { code: "unavailable" });
+    }
+  }
+  orca.panels.handle("voice.stop", async ({ recId, send, replyTo }, { panel }) => {
+    const wav = await inTurn(async () => {
       const r = recording;
-      const kept = unsent.get(panel.id);
-      if (!r || r.rec.id !== recId) {
-        if (send && kept?.recId === recId) {
-          const s2 = session(kept.acct);
-          const msg = await s2.send(kept.chat, { audio: kept.audio, mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: kept.seconds, waveform: kept.waveform }, isId(replyTo) ? replyTo : void 0);
-          unsent.delete(panel.id);
-          return { msg };
-        }
-        if (!send) {
-          if (kept?.recId === recId) unsent.delete(panel.id);
-          return { msg: null };
-        }
-        bad("This recording is no longer running");
-      }
+      if (!r || r.rec.id !== recId) return null;
       recording = null;
       if (!send) {
         await r.rec.cancel();
+        return null;
+      }
+      return { wav: await r.rec.stop(), acct: r.acct, chat: r.chat };
+    });
+    if (!wav) {
+      const kept = unsent.get(panel.id);
+      if (kept?.recId !== recId) {
+        if (send) bad("This recording is no longer running");
         return { msg: null };
       }
-      const wav = await r.rec.stop();
-      const { samples, rate } = parseWav(wav);
-      if (samples.length < rate * 0.5) bad("Too short to send: hold on a little longer");
-      if (isSilent(samples)) bad("No sound was recorded. Allow Orca in System Settings \u2192 Privacy & Security \u2192 Microphone, then try again.");
-      const voice = await encodeInThread(samples, rate);
-      const s = session(r.acct);
-      try {
-        const msg = await s.send(r.chat, { audio: voice.audio, mimetype: "audio/ogg; codecs=opus", ptt: true, seconds: voice.seconds, waveform: voice.waveform }, isId(replyTo) ? replyTo : void 0);
-        return { msg };
-      } catch (e) {
-        unsent.set(panel.id, { recId, acct: r.acct, chat: r.chat, ...voice });
-        throw Object.assign(new Error(`The voice message was not sent: ${e.message}. Press Send to try again.`), { code: "unavailable" });
+      if (!send) {
+        unsent.delete(panel.id);
+        return { msg: null };
       }
-    })
-  );
+      return sendVoice(panel.id, kept, replyTo);
+    }
+    const { samples, rate } = parseWav(wav.wav);
+    if (samples.length < rate * 0.5) bad("Too short to send: hold on a little longer");
+    if (isSilent(samples)) bad("No sound was recorded. Allow Orca in System Settings \u2192 Privacy & Security \u2192 Microphone, then try again.");
+    const voice = await encodeInThread(samples, rate);
+    return sendVoice(panel.id, { recId, acct: wav.acct, chat: wav.chat, ...voice }, replyTo);
+  });
   const sttJobs = /* @__PURE__ */ new Set();
   orca.panels.handle("stt.run", async ({ acct, chat, id }) => {
     const s = session(acct);

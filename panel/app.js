@@ -1912,7 +1912,7 @@ async function stopVoice(send) {
   } catch (e) {
     S.error = e.message
     // A recording that did not go out is kept by the worker: Send tries again, the bin drops it.
-    if (/try again/i.test(e.message) && /not sent/i.test(e.message)) {
+    if (e.message.includes('Press Send to try again.')) {
       r.sending = false
       r.failed = true
       return render()

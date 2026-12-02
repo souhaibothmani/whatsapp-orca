@@ -567,7 +567,8 @@ export class Session {
     chat = this.store.canon(chat)
     const sock = this.ready()
     const quoted = quotedId ? await this.store.find(chat, quotedId) : undefined
-    const sent = await sock.sendMessage(chat, content, quoted ? { quoted } : {})
+    // A file upload that hangs fails after 2 minutes instead of waiting for ever.
+    const sent = await sock.sendMessage(chat, content, { ...(quoted ? { quoted } : {}), mediaUploadTimeoutMs: 120_000 })
     if (!sent) throw new Error('WhatsApp did not take the message')
     await this.store.add(chat, [sent])
     await this.noteLast(chat)

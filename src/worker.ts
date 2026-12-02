@@ -682,6 +682,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         else reject(new Error(m.error || 'The voice message could not be encoded'))
       })
       w.once('error', (e) => reject(e))
+      // A thread that dies without an answer (out of memory) must not leave the send waiting.
+      w.once('exit', (code) => reject(new Error(`The voice message could not be encoded (${code})`)))
       w.postMessage({ samples, rate })
     })
   }
@@ -720,46 +722,52 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('voice.stop', ({ recId, send, replyTo }, { panel }) =>
-    inTurn(async () => {
+  const NOT_SENT = 'Press Send to try again.'
+  async function sendVoice(panelId: string, kept: { recId: string; acct: string; chat: string; audio: Buffer; seconds: number; waveform: Uint8Array }, replyTo: unknown) {
+    const s = session(kept.acct)
+    try {
+      const msg = await s.send(kept.chat, { audio: kept.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: kept.seconds, waveform: kept.waveform } as AnyMessageContent, isId(replyTo) ? replyTo : undefined)
+      unsent.delete(panelId)
+      return { msg }
+    } catch (e) {
+      // Not lost: the panel's Send tries this recording again, its bin drops it.
+      unsent.set(panelId, kept)
+      throw Object.assign(new Error(`The voice message was not sent: ${(e as Error).message}. ${NOT_SENT}`), { code: 'unavailable' })
+    }
+  }
+
+  orca.panels.handle('voice.stop', async ({ recId, send, replyTo }, { panel }) => {
+    // Only the microphone's own start and stop wait in turn; encoding and sending run after,
+    // so a slow upload never holds up the next recording.
+    const wav = await inTurn(async () => {
       const r = recording
-      const kept = unsent.get(panel.id)
-      if (!r || r.rec.id !== recId) {
-        // A retry of a voice whose send failed.
-        if (send && kept?.recId === recId) {
-          const s = session(kept.acct)
-          const msg = await s.send(kept.chat, { audio: kept.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: kept.seconds, waveform: kept.waveform } as AnyMessageContent, isId(replyTo) ? replyTo : undefined)
-          unsent.delete(panel.id)
-          return { msg }
-        }
-        if (!send) {
-          if (kept?.recId === recId) unsent.delete(panel.id)
-          return { msg: null }
-        }
-        bad('This recording is no longer running')
-      }
+      if (!r || r.rec.id !== recId) return null
       recording = null
       if (!send) {
         await r.rec.cancel()
+        return null
+      }
+      return { wav: await r.rec.stop(), acct: r.acct, chat: r.chat }
+    })
+    if (!wav) {
+      const kept = unsent.get(panel.id)
+      if (kept?.recId !== recId) {
+        if (send) bad('This recording is no longer running')
         return { msg: null }
       }
-      const wav = await r.rec.stop()
-      const { samples, rate } = parseWav(wav)
-      if (samples.length < rate * 0.5) bad('Too short to send: hold on a little longer')
-      // macOS gives silence, not an error, when Orca may not use the microphone.
-      if (isSilent(samples)) bad('No sound was recorded. Allow Orca in System Settings → Privacy & Security → Microphone, then try again.')
-      const voice = await encodeInThread(samples, rate)
-      const s = session(r.acct)
-      try {
-        const msg = await s.send(r.chat, { audio: voice.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: voice.seconds, waveform: voice.waveform } as AnyMessageContent, isId(replyTo) ? replyTo : undefined)
-        return { msg }
-      } catch (e) {
-        // Not lost: the panel can send it again (its Send retries this recording).
-        unsent.set(panel.id, { recId, acct: r.acct, chat: r.chat, ...voice })
-        throw Object.assign(new Error(`The voice message was not sent: ${(e as Error).message}. Press Send to try again.`), { code: 'unavailable' })
+      if (!send) {
+        unsent.delete(panel.id)
+        return { msg: null }
       }
-    })
-  )
+      return sendVoice(panel.id, kept, replyTo)
+    }
+    const { samples, rate } = parseWav(wav.wav)
+    if (samples.length < rate * 0.5) bad('Too short to send: hold on a little longer')
+    // macOS gives silence, not an error, when Orca may not use the microphone.
+    if (isSilent(samples)) bad('No sound was recorded. Allow Orca in System Settings → Privacy & Security → Microphone, then try again.')
+    const voice = await encodeInThread(samples, rate)
+    return sendVoice(panel.id, { recId, acct: wav.acct, chat: wav.chat, ...voice }, replyTo)
+  })
 
   const sttJobs = new Set<string>()
   orca.panels.handle('stt.run', async ({ acct, chat, id }) => {
