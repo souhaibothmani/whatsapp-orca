@@ -186797,6 +186797,9 @@ function isShown(m2) {
   const type = getContentType(c3 ?? void 0);
   return !!type && !NOT_SHOWN.has(type);
 }
+function isIncoming(m2) {
+  return !m2.key.fromMe && !m2.messageStubType;
+}
 var jpeg = (b) => b && b.length ? `data:image/jpeg;base64,${Buffer.from(b).toString("base64")}` : null;
 function media(m2, name = null) {
   return {
@@ -186979,6 +186982,219 @@ function previewLine(msg) {
   if (msg.kind === "contact" || msg.kind === "poll" || msg.kind === "document") return label[msg.kind];
   const l = label[msg.kind] ?? "";
   return text ? `${l}: ${text}` : l;
+}
+
+// src/notes.ts
+var BURST_MS = 1e4;
+var BURST_MAX = 3;
+function noteText(msg) {
+  if (msg.viewOnce) return "View once message";
+  const text = msg.text.replace(/\s+/g, " ").trim();
+  const withCaption = (label) => text ? `${label}: ${text}` : label;
+  switch (msg.kind) {
+    case "text":
+    case "system":
+      return text;
+    case "image":
+      return withCaption("\u{1F4F7} Photo");
+    case "video":
+      return withCaption("\u{1F3A5} Video");
+    case "gif":
+      return withCaption("GIF");
+    case "voice":
+      return "\u{1F3A4} Voice message";
+    case "audio":
+      return "\u{1F3B5} Audio";
+    case "document": {
+      const label = msg.media?.name ? `\u{1F4C4} Document: ${msg.media.name}` : "\u{1F4C4} Document";
+      return text ? `${label} \xB7 ${text}` : label;
+    }
+    case "sticker":
+      return "Sticker";
+    case "location":
+      return msg.location?.name ? `\u{1F4CD} Location: ${msg.location.name}` : "\u{1F4CD} Location";
+    case "contact":
+      return text ? `\u{1F464} Contact: ${text}` : "\u{1F464} Contact";
+    case "poll":
+      return msg.poll?.name ? `\u{1F4CA} Poll: ${msg.poll.name}` : "\u{1F4CA} Poll";
+    case "deleted":
+      return "This message was deleted";
+    default:
+      return "New message";
+  }
+}
+function noteFor(acct, chat, msg, name, account) {
+  const group = chat.endsWith("@g.us");
+  const title = group ? name(chat) : msg.from ? name(msg.from) : name(chat);
+  const where = account ? ` \xB7 ${account}` : "";
+  const subtitle = group ? (msg.from ? name(msg.from) : "Group") + where : account ? `WhatsApp \xB7 ${account}` : "WhatsApp";
+  const body = (noteText(msg) || "New message").replace(/@(\d{5,})/g, (all, d) => {
+    const j2 = msg.mentions.find((x2) => x2.split("@")[0].split(":")[0] === d);
+    return j2 ? `@${name(j2)}` : all;
+  });
+  return { title, subtitle, body, target: { acct, chat, id: msg.id }, group: chat };
+}
+function quietReason(muteUntil, focus, acct, chat, focusMs, nowMs = Date.now()) {
+  if (muteUntil !== void 0 && (muteUntil === -1 || muteUntil > nowMs / 1e3)) return "muted";
+  for (const f of focus) if (f.acct === acct && f.chat === chat && nowMs - f.at < focusMs) return "open";
+  return null;
+}
+function unreadChats(chats, nowMs = Date.now()) {
+  let n = 0;
+  for (const c3 of chats) if (c3.unread > 0 && quietReason(c3.muteUntil, [], "", "", 0, nowMs) !== "muted") n++;
+  return n;
+}
+function createBadge(call, log) {
+  let shown = null;
+  return async (n) => {
+    const text = n > 0 ? `\u{1F4AC} ${n > 999 ? "999+" : n}` : "";
+    if (text === shown) return;
+    shown = text;
+    try {
+      await call("statusBar.update", text ? { id: "unread", text, visible: true, tooltip: `${n} unread ${n === 1 ? "chat" : "chats"}` } : { id: "unread", visible: false });
+    } catch (e) {
+      shown = null;
+      log(`status bar: ${e.message}`);
+    }
+  };
+}
+
+// src/notify.ts
+var ALERTER_PATHS = ["/opt/homebrew/bin/alerter", "/usr/local/bin/alerter"];
+var WAIT_S = 900;
+var MAX_WAITING = 20;
+var FAILED_FAST_MS = 1500;
+var ORCA_BUNDLE = "com.stablyai.orca";
+var PENDING_MS = 6e4;
+function clip(text, max) {
+  const one = text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1).trimEnd()}\u2026` : one;
+}
+function alerterArgs(note, icon, sender) {
+  const args = [`--title=${clip(note.title, 80) || sender}`, `--message=${clip(note.body, 300) || " "}`, `--timeout=${WAIT_S}`, "--json"];
+  if (note.subtitle) args.push(`--subtitle=${clip(note.subtitle, 80)}`);
+  if (icon) args.push(`--app-icon=${icon}`);
+  if (note.group) args.push(`--group=${`${sender}:${note.group}`.slice(0, 120)}`);
+  return args;
+}
+function wasClicked(stdout) {
+  const out = stdout.trim();
+  try {
+    const json = JSON.parse(out);
+    return json.activationType === "contentsClicked" || json.activationType === "actionClicked";
+  } catch {
+    return out === "@CONTENTCLICKED" || out === "@ACTIONCLICKED";
+  }
+}
+function createNotifier(orca, sender, iconUrl, options = {}) {
+  let alerter = "alerter" in options ? Promise.resolve(options.alerter ?? null) : null;
+  const waiting = [];
+  let pending = null;
+  let disposed = false;
+  const findAlerter = () => alerter ??= (async () => {
+    if (process.platform !== "darwin") return null;
+    const fs5 = await import("node:fs");
+    for (const p of ALERTER_PATHS) {
+      try {
+        await fs5.promises.access(p, fs5.constants.X_OK);
+        return p;
+      } catch {
+      }
+    }
+    return null;
+  })().catch(() => null);
+  const iconPath = async () => {
+    if (!iconUrl) return null;
+    try {
+      const { fileURLToPath } = await import("node:url");
+      return fileURLToPath(iconUrl);
+    } catch {
+      return null;
+    }
+  };
+  const open2 = async (target) => {
+    try {
+      const { execFile } = await import("node:child_process");
+      execFile("/usr/bin/open", ["-b", ORCA_BUNDLE], {}, (err) => {
+        if (err) execFile("/usr/bin/open", ["-a", "Orca"], {}, () => void 0);
+      });
+    } catch {
+    }
+    pending = { target, at: Date.now() };
+    orca.panels.post("notify.open", { target });
+  };
+  const fallback = async (note) => {
+    const title = clip(note.subtitle ? `${note.title} \xB7 ${note.subtitle}` : note.title, 110);
+    pending = { target: note.target, at: Date.now() };
+    await orca.host.call("notifications.show", { title, body: clip(note.body, 300) }).catch((e) => orca.log(`notification failed: ${e.message}`));
+  };
+  const native = async (bin, note) => {
+    const { spawn: spawn2 } = await import("node:child_process");
+    const started = Date.now();
+    const group = note.group ?? null;
+    for (const w of waiting) {
+      if (group && w.group === group && !w.replaced) {
+        w.replaced = true;
+        w.kill();
+      }
+    }
+    const child = spawn2(bin, alerterArgs(note, await iconPath(), sender), { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    child.stdout?.on("data", (c3) => out += Buffer.from(c3).toString("utf8"));
+    const entry = { group, replaced: false, kill: () => child.kill() };
+    waiting.push(entry);
+    while (waiting.length > MAX_WAITING) {
+      const old = waiting.shift();
+      if (old) {
+        old.replaced = true;
+        old.kill();
+      }
+    }
+    let failed = false;
+    child.on("error", (e) => {
+      failed = true;
+      orca.log(`alerter: ${e.message}`);
+    });
+    child.on("close", (code) => {
+      const i = waiting.indexOf(entry);
+      if (i >= 0) waiting.splice(i, 1);
+      if (wasClicked(out)) {
+        void open2(note.target);
+        return;
+      }
+      if (entry.replaced || disposed) return;
+      if (failed || code !== 0 && code !== null || !out.trim() && Date.now() - started < FAILED_FAST_MS) {
+        orca.log(`alerter showed nothing (exit ${code}); using Orca's notification`);
+        void fallback(note);
+      }
+    });
+  };
+  return {
+    async show(note) {
+      const bin = await findAlerter();
+      if (bin) {
+        try {
+          await native(bin, note);
+          return;
+        } catch (e) {
+          orca.log(`native notification failed, using Orca's: ${e.message}`);
+        }
+      }
+      await fallback(note);
+    },
+    takePending() {
+      const p = pending;
+      pending = null;
+      return p && Date.now() - p.at < PENDING_MS ? p.target : null;
+    },
+    dispose() {
+      disposed = true;
+      for (const w of waiting.splice(0)) {
+        w.replaced = true;
+        w.kill();
+      }
+    }
+  };
 }
 
 // src/session.ts
@@ -187777,7 +187993,7 @@ var Session = class {
       await this.noteLast(chat);
       if (!added.length) continue;
       this.hooks.messages(chat, added.map((m2) => this.msg(chat, m2)), live);
-      const theirs = added.filter((m2) => !m2.key.fromMe && !m2.messageStubType);
+      const theirs = added.filter(isIncoming);
       if (live && theirs.length) this.hooks.incoming(chat, theirs);
     }
     if (byChat.size) {
@@ -188454,7 +188670,14 @@ function phoneLabel(jid) {
   return /^\d{6,}$/.test(d) ? `+${d}` : d;
 }
 var shutdown = null;
+var notifier = null;
+var testNotify = null;
+function useNotifyOptions(options) {
+  testNotify = options;
+}
 async function deactivate() {
+  notifier?.dispose();
+  notifier = null;
   await shutdown?.();
   shutdown = null;
 }
@@ -188465,6 +188688,14 @@ function activate(orca) {
   const links = /* @__PURE__ */ new Map();
   const transcriber = new Transcriber(root, new URL("./stt-worker.mjs", import.meta.url), log);
   const focus = /* @__PURE__ */ new Map();
+  const notes = createNotifier(
+    orca,
+    "whatsapp-orca",
+    new URL("../assets/notify.png", import.meta.url),
+    testNotify ?? {}
+  );
+  notifier?.dispose();
+  notifier = notes;
   const timers = /* @__PURE__ */ new Map();
   function later(key, ms, fn) {
     if (timers.has(key)) return;
@@ -188555,7 +188786,20 @@ ${chat}`;
       };
     });
   }
-  const postAccounts = () => later("accounts", 200, () => void accounts().then((a) => orca.panels.post("accounts.changed", { accounts: a })));
+  const postAccounts = () => {
+    later("accounts", 200, () => void accounts().then((a) => orca.panels.post("accounts.changed", { accounts: a })));
+    badgeLater();
+  };
+  const badge = createBadge((method, params) => orca.host.call(method, params), log);
+  function badgeLater() {
+    later("badge", 500, () => {
+      let n = 0;
+      for (const s of sessions.values()) n += unreadChats(Object.values(s.store.meta.chats));
+      void badge(n);
+    });
+  }
+  const badgeTick = setInterval(badgeLater, 6e4);
+  badgeTick.unref?.();
   function hooks(acct, link) {
     const linkUpdate = (u) => link && orca.panels.post("link.update", { linkId: link, ...u });
     return {
@@ -188580,7 +188824,10 @@ ${chat}`;
           void forget(acct);
         }
       },
-      chats: () => later(`chats.${acct}`, 500, () => orca.panels.post("chats.changed", { acct })),
+      chats: () => {
+        later(`chats.${acct}`, 500, () => orca.panels.post("chats.changed", { acct }));
+        badgeLater();
+      },
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
       incoming: (chat, msgs) => void notify(acct, chat, msgs),
       mediaGone: (chat, id) => {
@@ -188600,7 +188847,7 @@ ${chat}`;
       }
       const session2 = new Session(s.id, join9(root, "accounts", s.id), Buffer.from(key, "base64"), log, hooks(s.id));
       sessions.set(s.id, session2);
-      session2.start().catch((e) => log(`account ${s.id} did not start: ${e.message}`));
+      session2.start().catch((e) => log(`account ${s.id} did not start: ${e.message}`)).finally(badgeLater);
     }
     postAccounts();
   }
@@ -188676,35 +188923,21 @@ ${chat}`;
   async function notify(acct, chat, msgs) {
     const s = sessions.get(acct);
     if (!s) return;
-    const meta = s.store.meta.chats[chat];
-    const now = Date.now() / 1e3;
-    if (meta && (meta.muteUntil === -1 || meta.muteUntil > now)) return;
-    for (const f of focus.values()) {
-      if (f.acct === acct && f.chat === chat && Date.now() - f.at < FOCUS_MS) {
-        void s.markRead(chat);
-        return;
-      }
+    const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, focus.values(), acct, chat, FOCUS_MS);
+    if (quiet === "muted") return;
+    if (quiet === "open") {
+      void s.markRead(chat);
+      return;
     }
-    const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < 1e4);
-    const many = (await saved()).length > 1;
-    for (const m2 of msgs.slice(-3)) {
-      if (times.length >= 3) break;
-      times.push(Date.now());
-      const msg = s.msg(chat, m2);
-      const group = chat.endsWith("@g.us");
-      const title = (group ? nameOf(s, chat) : msg.from ? nameOf(s, msg.from) : "WhatsApp").slice(0, 100) + (many ? ` \xB7 ${(await saved()).find((x2) => x2.id === acct)?.label ?? ""}` : "");
-      const line = previewLine(msg) || "New message";
-      const body = (group && msg.from ? `${nameOf(s, msg.from)}: ${line}` : line).replace(/@(\d{5,})/g, (all, d) => {
-        const j2 = msg.mentions.find((x2) => userPart(x2) === d);
-        return j2 ? `@${nameOf(s, j2)}` : all;
-      });
-      try {
-        await orca.host.call("notifications.show", { title: title.slice(0, 120), body: body.slice(0, 1e3) });
-      } catch (e) {
-        log(`notification failed: ${e.message}`);
-      }
-    }
+    const all = await saved();
+    const account = all.length > 1 ? all.find((x2) => x2.id === acct)?.label || null : null;
+    const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < BURST_MS);
+    const shown = msgs.slice(-BURST_MAX).slice(0, Math.max(0, BURST_MAX - times.length));
+    times.push(...shown.map(() => Date.now()));
     burst.set(acct, times);
+    for (const m2 of shown) {
+      await notes.show(noteFor(acct, chat, s.msg(chat, m2), (j2) => nameOf(s, j2), account));
+    }
   }
   const disks = /* @__PURE__ */ new Map();
   function diskOf(s) {
@@ -188926,6 +189159,7 @@ ${chat}`;
     else focus.delete(panel.id);
     return { ok: true };
   });
+  orca.panels.handle("notify.pending", async () => ({ target: notes.takePending() }));
   orca.panels.handle("chat.start", async ({ acct, phone }) => {
     const s = session(acct);
     const digits = String(phone ?? "").replace(/\D/g, "");
@@ -189263,6 +189497,7 @@ ${msg.transcript ?? ""}`.toLowerCase();
     return { hits, names: names(s, hits.flatMap((h) => [h.chat, ...msgJids(h.msg)])) };
   });
   shutdown = async () => {
+    clearInterval(badgeTick);
     for (const t of timers.values()) clearTimeout(t);
     for (const l of links.values()) if (!l.done) await l.session.remove().catch(() => void 0);
     await recording?.rec.cancel().catch(() => void 0);
@@ -189280,5 +189515,6 @@ export {
   activate as default,
   encodeVoice,
   phoneLabel,
-  qrMatrix
+  qrMatrix,
+  useNotifyOptions
 };

@@ -7,7 +7,10 @@ import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
-import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, previewLine, userPart } from './convert.ts'
+import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, userPart } from './convert.ts'
+import { BURST_MAX, BURST_MS, createBadge, noteFor, quietReason, unreadChats } from './notes.ts'
+import { createNotifier } from './notify.ts'
+import type { Notifier, NotifierOptions } from './notify.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
 import { Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
@@ -66,7 +69,15 @@ export function phoneLabel(jid: string): string {
 export { encodeVoice } from './voice.ts'
 
 let shutdown: (() => Promise<void>) | null = null
+let notifier: Notifier | null = null
+/** Tests keep notifications off alerter, also on a Mac that has it. Call before activate. */
+let testNotify: NotifierOptions | null = null
+export function useNotifyOptions(options: NotifierOptions | null): void {
+  testNotify = options
+}
 export async function deactivate(): Promise<void> {
+  notifier?.dispose()
+  notifier = null
   await shutdown?.()
   shutdown = null
 }
@@ -79,6 +90,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   const transcriber = new Transcriber(root, new URL('./stt-worker.mjs', import.meta.url), log)
   /** The chat each visible panel shows: no notification for it, its new messages count as read. */
   const focus = new Map<string, { acct: string; chat: string; at: number }>()
+  /** Native notifications on a Mac with alerter (a click opens the chat), else Orca's own. */
+  const notes = createNotifier(
+    orca as unknown as Parameters<typeof createNotifier>[0],
+    'whatsapp-orca',
+    new URL('../assets/notify.png', import.meta.url),
+    testNotify ?? {}
+  )
+  notifier?.dispose()
+  notifier = notes
 
   // ---------- posting, in batches ----------
 
@@ -178,7 +198,29 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     })
   }
-  const postAccounts = () => later('accounts', 200, () => void accounts().then((a) => orca.panels.post('accounts.changed', { accounts: a })))
+  const postAccounts = () => {
+    later('accounts', 200, () => void accounts().then((a) => orca.panels.post('accounts.changed', { accounts: a })))
+    badgeLater()
+  }
+
+  // ---------- status bar ----------
+
+  /**
+   * "💬 N": chats with unread messages over all accounts, muted chats left out; hidden at none.
+   * Declaring the item also keeps this worker (and so the WhatsApp sessions and notifications)
+   * running while the plugin is enabled, with no panel open.
+   */
+  const badge = createBadge((method, params) => orca.host.call(method, params), log)
+  function badgeLater() {
+    later('badge', 500, () => {
+      let n = 0
+      for (const s of sessions.values()) n += unreadChats(Object.values(s.store.meta.chats))
+      void badge(n)
+    })
+  }
+  // A mute that runs out brings its chat back into the count.
+  const badgeTick = setInterval(badgeLater, 60_000)
+  ;(badgeTick as unknown as { unref?: () => void }).unref?.()
 
   function hooks(acct: string, link?: string): SessionHooks {
     const linkUpdate = (u: Omit<LinkUpdate, 'linkId'>) => link && orca.panels.post('link.update', { linkId: link, ...u })
@@ -204,7 +246,10 @@ export default function activate(orca: OrcaWorkerApi): void {
           void forget(acct)
         }
       },
-      chats: () => later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct })),
+      chats: () => {
+        later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct }))
+        badgeLater()
+      },
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
       incoming: (chat, msgs) => void notify(acct, chat, msgs),
       mediaGone: (chat, id) => {
@@ -225,7 +270,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       const session = new Session(s.id, join(root, 'accounts', s.id), Buffer.from(key, 'base64'), log, hooks(s.id))
       sessions.set(s.id, session)
-      session.start().catch((e) => log(`account ${s.id} did not start: ${(e as Error).message}`))
+      session
+        .start()
+        .catch((e) => log(`account ${s.id} did not start: ${(e as Error).message}`))
+        // The chats come from disk first: count them even before (or without) the phone.
+        .finally(badgeLater)
     }
     postAccounts()
   }
@@ -314,36 +363,23 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function notify(acct: string, chat: string, msgs: WAMessage[]): Promise<void> {
     const s = sessions.get(acct)
     if (!s) return
-    const meta = s.store.meta.chats[chat]
-    const now = Date.now() / 1000
-    if (meta && (meta.muteUntil === -1 || meta.muteUntil > now)) return
-    for (const f of focus.values()) {
-      if (f.acct === acct && f.chat === chat && Date.now() - f.at < FOCUS_MS) {
-        // Open in a visible panel: read, as WhatsApp Web does.
-        void s.markRead(chat)
-        return
-      }
+    const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, focus.values(), acct, chat, FOCUS_MS)
+    if (quiet === 'muted') return
+    if (quiet === 'open') {
+      // Open in a visible panel: read, as WhatsApp Web does.
+      void s.markRead(chat)
+      return
     }
-    const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < 10_000)
-    const many = (await saved()).length > 1
-    for (const m of msgs.slice(-3)) {
-      if (times.length >= 3) break
-      times.push(Date.now())
-      const msg = s.msg(chat, m)
-      const group = chat.endsWith('@g.us')
-      const title = (group ? nameOf(s, chat) : msg.from ? nameOf(s, msg.from) : 'WhatsApp').slice(0, 100) + (many ? ` · ${(await saved()).find((x) => x.id === acct)?.label ?? ''}` : '')
-      const line = previewLine(msg) || 'New message'
-      const body = (group && msg.from ? `${nameOf(s, msg.from)}: ${line}` : line).replace(/@(\d{5,})/g, (all, d) => {
-        const j = msg.mentions.find((x) => userPart(x) === d)
-        return j ? `@${nameOf(s, j)}` : all
-      })
-      try {
-        await orca.host.call('notifications.show', { title: title.slice(0, 120), body: body.slice(0, 1000) })
-      } catch (e) {
-        log(`notification failed: ${(e as Error).message}`)
-      }
-    }
+    const all = await saved()
+    const account = all.length > 1 ? all.find((x) => x.id === acct)?.label || null : null
+    // The slots are taken at once (no await in between): two chats at the same time share the limit.
+    const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < BURST_MS)
+    const shown = msgs.slice(-BURST_MAX).slice(0, Math.max(0, BURST_MAX - times.length))
+    times.push(...shown.map(() => Date.now()))
     burst.set(acct, times)
+    for (const m of shown) {
+      await notes.show(noteFor(acct, chat, s.msg(chat, m), (j) => nameOf(s, j), account))
+    }
   }
 
   // ---------- disk caches ----------
@@ -621,6 +657,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     else focus.delete(panel.id)
     return { ok: true as const }
   })
+
+  orca.panels.handle('notify.pending', async () => ({ target: notes.takePending() }))
 
   orca.panels.handle('chat.start', async ({ acct, phone }) => {
     const s = session(acct)
@@ -1001,6 +1039,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   shutdown = async () => {
+    clearInterval(badgeTick)
     for (const t of timers.values()) clearTimeout(t)
     for (const l of links.values()) if (!l.done) await l.session.remove().catch(() => undefined)
     await recording?.rec.cancel().catch(() => undefined)

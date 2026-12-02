@@ -68,6 +68,11 @@ export function isShown(m: WAMessage): boolean {
   return !!type && !NOT_SHOWN.has(type)
 }
 
+/** A message someone else sent (no system line): the only kind that notifies. */
+export function isIncoming(m: WAMessage): boolean {
+  return !m.key.fromMe && !m.messageStubType
+}
+
 const jpeg = (b: Uint8Array | null | undefined) => (b && b.length ? `data:image/jpeg;base64,${Buffer.from(b).toString('base64')}` : null)
 
 type Content = {

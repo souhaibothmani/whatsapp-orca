@@ -271,6 +271,35 @@ await page.fill('[aria-label="Search messages"]', 'cert')
 await page.keyboard.press('Enter')
 await page.waitForSelector('.hit')
 
+// Notifications: a click (notify.open) opens the chat at the message; so does a target left
+// pending by Orca's notification when the panel starts.
+await page.keyboard.press('Escape')
+const pendingBefore = (await calls('notify.pending')).length
+await page.evaluate(() => window.__emit('notify.open', { target: { acct: 'a1', chat: '120363000000000001@g.us', id: 'g4' } }))
+await page.waitForSelector('text=Screenshot of the error')
+if (!(await page.isVisible('.msg.found'))) fail('notify.open did not open the group at the message')
+// The click clears the copy waiting in the worker.
+if ((await calls('notify.pending')).length <= pendingBefore) fail('notify.open did not clear the pending target')
+// While a message is being written, a click leaves the chat alone.
+await page.fill(compose, 'half a sentence')
+await page.evaluate(() => window.__emit('notify.open', { target: { acct: 'a1', chat: '15550000002@s.whatsapp.net', id: 'r1' } }))
+await page.waitForTimeout(300)
+if ((await page.inputValue(compose)) !== 'half a sentence' || (await page.isVisible('text=Are you free tomorrow?'))) fail('notify.open navigated away from a message being written')
+await page.fill(compose, '')
+await page.evaluate(() => {
+  localStorage.setItem('whatsapp.nav', JSON.stringify({ acct: 'a1', chat: null }))
+  sessionStorage.setItem('pendingTarget', '1')
+})
+await page.addInitScript(() => {
+  if (sessionStorage.getItem('pendingTarget')) {
+    sessionStorage.removeItem('pendingTarget')
+    window.__pending = { acct: 'a1', chat: '15550000003@s.whatsapp.net', id: 'f1' }
+  }
+})
+await page.reload()
+await page.waitForSelector('text=Thanks for the review!')
+if ((await calls('notify.pending')).length < 1) fail('panel did not ask for a pending target')
+
 if (errors.length) fail('page errors: ' + errors.join(' | '))
 console.log(process.exitCode ? 'DONE with failures' : 'ALL OK')
 await browser.close()

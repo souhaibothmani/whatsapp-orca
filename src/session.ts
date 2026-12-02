@@ -17,7 +17,7 @@ import pino from 'pino'
 import { Writable } from 'node:stream'
 import { loadAuth } from './auth.ts'
 import type { Auth } from './auth.ts'
-import { isShown, num, previewLine, toMsg } from './convert.ts'
+import { isIncoming, isShown, num, previewLine, toMsg } from './convert.ts'
 import type { Account, Msg } from './protocol.ts'
 import { Store } from './store.ts'
 import type { GroupMeta } from './store.ts'
@@ -551,7 +551,7 @@ export class Session {
       await this.noteLast(chat)
       if (!added.length) continue
       this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), live)
-      const theirs = added.filter((m) => !m.key.fromMe && !m.messageStubType)
+      const theirs = added.filter(isIncoming)
       if (live && theirs.length) this.hooks.incoming(chat, theirs)
     }
     if (byChat.size) {
