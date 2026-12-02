@@ -62,6 +62,19 @@ await page.mouse.click(200, 700)
 await page.click('.chat-item >> text=Acme team')
 await page.waitForSelector('text=Fixed, redeploying now.')
 await page.waitForTimeout(300)
+// A chat opens at its bottom, and stays there while pictures load and the list grows.
+const atBottom = () => page.evaluate(() => {
+  const b = document.querySelector('[data-k="body"]')
+  return b.scrollHeight - b.scrollTop - b.clientHeight < 2
+})
+if (!(await atBottom())) fail('chat did not open at the bottom')
+await page.evaluate(() => {
+  const pad = document.createElement('div')
+  pad.style.height = '400px'
+  document.querySelector('.messages').prepend(pad)
+})
+await page.waitForTimeout(200)
+if (!(await atBottom())) fail('chat left the bottom when the list grew')
 await snap('2-group')
 for (const [sel, what] of [
   ['.system', 'system line'],

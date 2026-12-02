@@ -187351,6 +187351,22 @@ var Session = class {
   wasOpen = false;
   /** Linked in this worker's life (not an account kept from before): its history is coming. */
   newLink = false;
+  syncQuiet = null;
+  /**
+   * "Syncing" ends 60 s after the last piece of history too: a phone that never says the history
+   * is over (or a status lost in a reconnect) must not leave the banner on.
+   */
+  syncEndLater() {
+    if (this.syncQuiet) clearTimeout(this.syncQuiet);
+    this.syncQuiet = setTimeout(() => {
+      this.syncQuiet = null;
+      if (this.syncing) {
+        this.syncing = false;
+        this.hooks.changed();
+      }
+    }, 6e4);
+    this.syncQuiet.unref?.();
+  }
   generation = 0;
   get me() {
     const id = this.auth?.state.creds.me?.id;
@@ -187439,7 +187455,10 @@ var Session = class {
         this.setStatus("open");
         if (!this.wasOpen) {
           this.wasOpen = true;
-          if (this.newLink) this.syncing = true;
+          if (this.newLink) {
+            this.syncing = true;
+            this.syncEndLater();
+          }
           this.hooks.linked();
         }
         void this.loadGroups();
@@ -187620,6 +187639,7 @@ var Session = class {
     this.hooks.chats();
   }
   async history(h) {
+    if (this.syncing) this.syncEndLater();
     for (const m2 of h.lidPnMappings ?? []) await this.store.mapLid(m2.lid, m2.pn);
     this.contacts(h.contacts);
     for (const c3 of h.chats) this.applyChat(c3, true);

@@ -69,6 +69,22 @@ export class Session {
   private wasOpen = false
   /** Linked in this worker's life (not an account kept from before): its history is coming. */
   private newLink = false
+  private syncQuiet: NodeJS.Timeout | null = null
+  /**
+   * "Syncing" ends 60 s after the last piece of history too: a phone that never says the history
+   * is over (or a status lost in a reconnect) must not leave the banner on.
+   */
+  private syncEndLater(): void {
+    if (this.syncQuiet) clearTimeout(this.syncQuiet)
+    this.syncQuiet = setTimeout(() => {
+      this.syncQuiet = null
+      if (this.syncing) {
+        this.syncing = false
+        this.hooks.changed()
+      }
+    }, 60_000)
+    this.syncQuiet.unref?.()
+  }
   private generation = 0
 
   constructor(
@@ -182,7 +198,10 @@ export class Session {
         if (!this.wasOpen) {
           this.wasOpen = true
           // A device just linked: the phone now sends its history.
-          if (this.newLink) this.syncing = true
+          if (this.newLink) {
+            this.syncing = true
+            this.syncEndLater()
+          }
           this.hooks.linked()
         }
         void this.loadGroups()
@@ -387,6 +406,7 @@ export class Session {
   }
 
   private async history(h: { chats: Chat[]; contacts: Contact[]; messages: WAMessage[]; lidPnMappings?: { lid: string; pn: string }[] }): Promise<void> {
+    if (this.syncing) this.syncEndLater()
     for (const m of h.lidPnMappings ?? []) await this.store.mapLid(m.lid, m.pn)
     this.contacts(h.contacts)
     for (const c of h.chats) this.applyChat(c, true)

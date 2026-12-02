@@ -635,7 +635,8 @@ function chatItem(c) {
 let chatSeq = 0
 function openChat(id, at) {
   go({ screen: 'chat', chat: id })
-  S.chat = { id, messages: [], more: false, loaded: false, older: false, unreadFrom: chatRow(id)?.unread ?? 0 }
+  // `stick`: kept at the bottom while pictures and cards load and the list grows, until you scroll up.
+  S.chat = { id, messages: [], more: false, loaded: false, older: false, unreadFrom: chatRow(id)?.unread ?? 0, stick: !at }
   S.scroll = at ? { to: at } : 'bottom'
   if (at) S.highlight = { id: at, until: Date.now() + 3000 }
   void loadMessages()
@@ -885,6 +886,7 @@ function quotedLine(q) {
 
 function jumpTo(id) {
   if (!S.chat?.messages.some((m) => m.id === id)) return fail(new Error('That message is older than what is loaded here.'))
+  S.chat.stick = false
   S.highlight = { id, until: Date.now() + 3000 }
   S.scroll = { to: id }
   render()
@@ -2182,6 +2184,7 @@ function page(head, body, foot) {
 
 function onScroll(e) {
   const el = e.target
+  if (S.nav.screen === 'chat' && S.chat) S.chat.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40
   if (S.nav.screen === 'chat' && el.scrollTop < 60 && S.chat?.more && !S.chat.older && S.chat.loaded && !S.chat.askedPhone) void loadOlder()
 }
 
@@ -2235,6 +2238,13 @@ function autoGrow(el) {
 }
 
 let lastScreen = null
+const stickObserver =
+  typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => {
+        const body = root.querySelector('[data-k="body"]')
+        if (body && S.nav.screen === 'chat' && S.chat?.stick) body.scrollTop = body.scrollHeight
+      })
+    : null
 function render() {
   const active = document.activeElement
   const key = active?.dataset?.k
@@ -2271,12 +2281,18 @@ function render() {
     } else if (S.scroll === 'older' && same) {
       body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
       S.scroll = null
-    } else if (chat && (S.scroll === 'bottom' || !same || fromBottom < 40)) {
+    } else if (chat && (S.scroll === 'bottom' || !same || S.chat?.stick)) {
+      // Asked for the bottom (open, send): stuck there again.
+      if (S.scroll === 'bottom' && S.chat) S.chat.stick = true
       body.scrollTop = body.scrollHeight
       if (S.scroll === 'bottom' && S.chat?.loaded) S.scroll = null
     } else if (same) body.scrollTop = scroll
   }
   lastScreen = where
+  // The list grows after a draw (a picture or a thumbnail loads): stay at the bottom if stuck there.
+  stickObserver?.disconnect()
+  const list = S.nav.screen === 'chat' ? root.querySelector('.messages') : null
+  if (list) stickObserver?.observe(list)
   if (key) {
     const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
     if (again && again !== document.activeElement) {
