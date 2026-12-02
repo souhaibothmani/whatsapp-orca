@@ -74,6 +74,12 @@ Without alerter (or off a Mac) Orca shows its own notification ("Group · Sender
 on it does not reach the plugin, but the chat waits: open the WhatsApp panel within a minute and it
 opens that chat.
 
+The status bar shows **💬 N**: the chats with unread messages, over all linked accounts (muted chats
+do not count). It hides at none. Clicking it does nothing: Orca cannot open a plugin's panel from
+the status bar. The item also keeps the plugin running while it is enabled: without it Orca stops
+an idle plugin after about five minutes, and with the panel closed WhatsApp would disconnect and the
+notifications would stop.
+
 ## Transcription on this computer
 
 The first **Transcribe** downloads, once, to the plugin's data folder:

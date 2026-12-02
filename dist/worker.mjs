@@ -187039,6 +187039,25 @@ function quietReason(muteUntil, focus, acct, chat, focusMs, nowMs = Date.now()) 
   for (const f of focus) if (f.acct === acct && f.chat === chat && nowMs - f.at < focusMs) return "open";
   return null;
 }
+function unreadChats(chats, nowMs = Date.now()) {
+  let n = 0;
+  for (const c3 of chats) if (c3.unread > 0 && quietReason(c3.muteUntil, [], "", "", 0, nowMs) !== "muted") n++;
+  return n;
+}
+function createBadge(call, log) {
+  let shown = null;
+  return async (n) => {
+    const text = n > 0 ? `\u{1F4AC} ${n > 999 ? "999+" : n}` : "";
+    if (text === shown) return;
+    shown = text;
+    try {
+      await call("statusBar.update", text ? { id: "unread", text, visible: true, tooltip: `${n} unread ${n === 1 ? "chat" : "chats"}` } : { id: "unread", visible: false });
+    } catch (e) {
+      shown = null;
+      log(`status bar: ${e.message}`);
+    }
+  };
+}
 
 // src/notify.ts
 var ALERTER_PATHS = ["/opt/homebrew/bin/alerter", "/usr/local/bin/alerter"];
@@ -187111,12 +187130,25 @@ function createNotifier(orca, sender, iconUrl, options = {}) {
   const native = async (bin, note) => {
     const { spawn: spawn2 } = await import("node:child_process");
     const started = Date.now();
+    const group = note.group ?? null;
+    for (const w of waiting) {
+      if (group && w.group === group && !w.replaced) {
+        w.replaced = true;
+        w.kill();
+      }
+    }
     const child = spawn2(bin, alerterArgs(note, await iconPath(), sender), { stdio: ["ignore", "pipe", "ignore"] });
     let out = "";
     child.stdout?.on("data", (c3) => out += Buffer.from(c3).toString("utf8"));
-    const entry = { kill: () => child.kill() };
+    const entry = { group, replaced: false, kill: () => child.kill() };
     waiting.push(entry);
-    while (waiting.length > MAX_WAITING) waiting.shift()?.kill();
+    while (waiting.length > MAX_WAITING) {
+      const old = waiting.shift();
+      if (old) {
+        old.replaced = true;
+        old.kill();
+      }
+    }
     let failed = false;
     child.on("error", (e) => {
       failed = true;
@@ -187129,6 +187161,7 @@ function createNotifier(orca, sender, iconUrl, options = {}) {
         void open2(note.target);
         return;
       }
+      if (entry.replaced) return;
       if (failed || code !== 0 && code !== null || !out.trim() && Date.now() - started < FAILED_FAST_MS) {
         orca.log(`alerter showed nothing (exit ${code}); using Orca's notification`);
         void fallback(note);
@@ -188748,7 +188781,20 @@ ${chat}`;
       };
     });
   }
-  const postAccounts = () => later("accounts", 200, () => void accounts().then((a) => orca.panels.post("accounts.changed", { accounts: a })));
+  const postAccounts = () => {
+    later("accounts", 200, () => void accounts().then((a) => orca.panels.post("accounts.changed", { accounts: a })));
+    badgeLater();
+  };
+  const badge = createBadge((method, params) => orca.host.call(method, params), log);
+  function badgeLater() {
+    later("badge", 500, () => {
+      let n = 0;
+      for (const s of sessions.values()) n += unreadChats(Object.values(s.store.meta.chats));
+      void badge(n);
+    });
+  }
+  const badgeTick = setInterval(badgeLater, 6e4);
+  badgeTick.unref?.();
   function hooks(acct, link) {
     const linkUpdate = (u) => link && orca.panels.post("link.update", { linkId: link, ...u });
     return {
@@ -188773,7 +188819,10 @@ ${chat}`;
           void forget(acct);
         }
       },
-      chats: () => later(`chats.${acct}`, 500, () => orca.panels.post("chats.changed", { acct })),
+      chats: () => {
+        later(`chats.${acct}`, 500, () => orca.panels.post("chats.changed", { acct }));
+        badgeLater();
+      },
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
       incoming: (chat, msgs) => void notify(acct, chat, msgs),
       mediaGone: (chat, id) => {
@@ -188793,7 +188842,7 @@ ${chat}`;
       }
       const session2 = new Session(s.id, join9(root, "accounts", s.id), Buffer.from(key, "base64"), log, hooks(s.id));
       sessions.set(s.id, session2);
-      session2.start().catch((e) => log(`account ${s.id} did not start: ${e.message}`));
+      session2.start().catch((e) => log(`account ${s.id} did not start: ${e.message}`)).finally(badgeLater);
     }
     postAccounts();
   }
@@ -189443,6 +189492,7 @@ ${msg.transcript ?? ""}`.toLowerCase();
     return { hits, names: names(s, hits.flatMap((h) => [h.chat, ...msgJids(h.msg)])) };
   });
   shutdown = async () => {
+    clearInterval(badgeTick);
     for (const t of timers.values()) clearTimeout(t);
     for (const l of links.values()) if (!l.done) await l.session.remove().catch(() => void 0);
     await recording?.rec.cancel().catch(() => void 0);

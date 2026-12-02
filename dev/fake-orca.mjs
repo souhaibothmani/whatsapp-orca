@@ -7,6 +7,8 @@ export function fakeOrca() {
   const events = []
   const listeners = []
   const logs = []
+  /** Every host call, in order: { method, params }. */
+  const hostCalls = []
   const orca = {
     api: { version: '1.10' },
     log: (m) => logs.push(m),
@@ -24,13 +26,16 @@ export function fakeOrca() {
     },
     host: {
       call: async (name, params) => {
+        hostCalls.push({ method: name, params })
+        if (name === 'statusBar.update') return { ok: true }
         if (name === 'secrets.protection') return { status: 'os-keyring' }
         if (name === 'notifications.show') {
           events.push({ event: 'notification', payload: params })
           return { delivered: true }
         }
         throw new Error(`no host method ${name}`)
-      }
+      },
+      callsOf: (method) => hostCalls.filter((c) => c.method === method).map((c) => c.params)
     },
     panels: {
       handle: (name, fn) => {

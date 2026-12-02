@@ -75,3 +75,35 @@ export function quietReason(
   for (const f of focus) if (f.acct === acct && f.chat === chat && nowMs - f.at < focusMs) return 'open'
   return null
 }
+
+/** Chats with unread messages, muted chats left out (they never notify either). */
+export function unreadChats(chats: Iterable<{ unread: number; muteUntil: number }>, nowMs = Date.now()): number {
+  let n = 0
+  for (const c of chats) if (c.unread > 0 && quietReason(c.muteUntil, [], '', '', 0, nowMs) !== 'muted') n++
+  return n
+}
+
+type StatusBarCall = (
+  method: 'statusBar.update',
+  params: { id: string; text?: string; tooltip?: string; visible?: boolean }
+) => Promise<unknown>
+
+/**
+ * The status bar counter ("💬 N", hidden at 0). It calls Orca only when the text changes, and never
+ * throws. Declaring the item in the manifest also keeps the worker running with no panel open.
+ */
+export function createBadge(call: StatusBarCall, log: (m: string) => void): (n: number) => Promise<void> {
+  let shown: string | null = null
+  return async (n) => {
+    const text = n > 0 ? `💬 ${n > 999 ? '999+' : n}` : ''
+    if (text === shown) return
+    shown = text
+    try {
+      await call('statusBar.update', text ? { id: 'unread', text, visible: true, tooltip: `${n} unread ${n === 1 ? 'chat' : 'chats'}` } : { id: 'unread', visible: false })
+    } catch (e) {
+      // Shown again on the next change.
+      shown = null
+      log(`status bar: ${(e as Error).message}`)
+    }
+  }
+}

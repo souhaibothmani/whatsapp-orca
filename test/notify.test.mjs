@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isIncoming } from '../src/convert.ts'
-import { noteFor, noteText, quietReason } from '../src/notes.ts'
+import { createBadge, noteFor, noteText, quietReason, unreadChats } from '../src/notes.ts'
 import { alerterArgs, createNotifier } from '../src/notify.ts'
 import { fakeOrca } from '../dev/fake-orca.mjs'
 
@@ -89,7 +89,7 @@ test('fallback without alerter: Orca notification with "title · subtitle", targ
   notifier.dispose()
 })
 
-test('worker: the notify.pending request answers null with no notification waiting', async () => {
+test('worker: notify.pending answers null, the status bar item starts hidden', async () => {
   const { fakeOrca: mk } = await import('../dev/fake-orca.mjs')
   const { default: activate, deactivate, useNotifyOptions } = await import('../src/worker.ts')
   useNotifyOptions({ alerter: null })
@@ -101,6 +101,9 @@ test('worker: the notify.pending request answers null with no notification waiti
   try {
     activate(f.orca)
     assert.deepEqual(await f.request('notify.pending', undefined), { target: null })
+    // No account, no unread chat: the status bar item is hidden.
+    await new Promise((r) => setTimeout(r, 800))
+    assert.deepEqual(f.orca.host.callsOf('statusBar.update'), [{ id: 'unread', visible: false }])
     await deactivate()
   } finally {
     useNotifyOptions(null)
@@ -108,4 +111,39 @@ test('worker: the notify.pending request answers null with no notification waiti
     else process.env.XDG_DATA_HOME = prev
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('status bar: unread chats counted, muted chats left out', () => {
+  const now = 1_800_000_000_000
+  const chats = [
+    { unread: 3, muteUntil: 0 },
+    { unread: 1, muteUntil: 0 },
+    { unread: 0, muteUntil: 0 },
+    { unread: 5, muteUntil: -1 },
+    { unread: 2, muteUntil: now / 1000 + 3600 },
+    // A mute that ran out counts again.
+    { unread: 1, muteUntil: now / 1000 - 60 }
+  ]
+  assert.equal(unreadChats(chats, now), 3)
+  assert.equal(unreadChats([], now), 0)
+})
+
+test('status bar: "💬 N", only on a change, hidden at 0, errors swallowed', async () => {
+  const { orca, logs } = fakeOrca()
+  const badge = createBadge((m, p) => orca.host.call(m, p), (m) => logs.push(m))
+  await badge(2)
+  await badge(2)
+  await badge(1)
+  await badge(0)
+  await badge(0)
+  assert.deepEqual(orca.host.callsOf('statusBar.update'), [
+    { id: 'unread', text: '💬 2', visible: true, tooltip: '2 unread chats' },
+    { id: 'unread', text: '💬 1', visible: true, tooltip: '1 unread chat' },
+    { id: 'unread', visible: false }
+  ])
+  const failing = createBadge(async () => {
+    throw new Error('desktop only')
+  }, (m) => logs.push(m))
+  await failing(4)
+  assert.deepEqual(logs, ['status bar: desktop only'])
 })

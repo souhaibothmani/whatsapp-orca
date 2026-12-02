@@ -8,7 +8,7 @@ import { rm } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
 import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, userPart } from './convert.ts'
-import { BURST_MAX, BURST_MS, noteFor, quietReason } from './notes.ts'
+import { BURST_MAX, BURST_MS, createBadge, noteFor, quietReason, unreadChats } from './notes.ts'
 import { createNotifier } from './notify.ts'
 import type { Notifier, NotifierOptions } from './notify.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
@@ -198,7 +198,29 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     })
   }
-  const postAccounts = () => later('accounts', 200, () => void accounts().then((a) => orca.panels.post('accounts.changed', { accounts: a })))
+  const postAccounts = () => {
+    later('accounts', 200, () => void accounts().then((a) => orca.panels.post('accounts.changed', { accounts: a })))
+    badgeLater()
+  }
+
+  // ---------- status bar ----------
+
+  /**
+   * "💬 N": chats with unread messages over all accounts, muted chats left out; hidden at none.
+   * Declaring the item also keeps this worker (and so the WhatsApp sessions and notifications)
+   * running while the plugin is enabled, with no panel open.
+   */
+  const badge = createBadge((method, params) => orca.host.call(method, params), log)
+  function badgeLater() {
+    later('badge', 500, () => {
+      let n = 0
+      for (const s of sessions.values()) n += unreadChats(Object.values(s.store.meta.chats))
+      void badge(n)
+    })
+  }
+  // A mute that runs out brings its chat back into the count.
+  const badgeTick = setInterval(badgeLater, 60_000)
+  ;(badgeTick as unknown as { unref?: () => void }).unref?.()
 
   function hooks(acct: string, link?: string): SessionHooks {
     const linkUpdate = (u: Omit<LinkUpdate, 'linkId'>) => link && orca.panels.post('link.update', { linkId: link, ...u })
@@ -224,7 +246,10 @@ export default function activate(orca: OrcaWorkerApi): void {
           void forget(acct)
         }
       },
-      chats: () => later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct })),
+      chats: () => {
+        later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct }))
+        badgeLater()
+      },
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
       incoming: (chat, msgs) => void notify(acct, chat, msgs),
       mediaGone: (chat, id) => {
@@ -245,7 +270,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       const session = new Session(s.id, join(root, 'accounts', s.id), Buffer.from(key, 'base64'), log, hooks(s.id))
       sessions.set(s.id, session)
-      session.start().catch((e) => log(`account ${s.id} did not start: ${(e as Error).message}`))
+      session
+        .start()
+        .catch((e) => log(`account ${s.id} did not start: ${(e as Error).message}`))
+        // The chats come from disk first: count them even before (or without) the phone.
+        .finally(badgeLater)
     }
     postAccounts()
   }
@@ -1010,6 +1039,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   shutdown = async () => {
+    clearInterval(badgeTick)
     for (const t of timers.values()) clearTimeout(t)
     for (const l of links.values()) if (!l.done) await l.session.remove().catch(() => undefined)
     await recording?.rec.cancel().catch(() => undefined)

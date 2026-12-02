@@ -97,7 +97,8 @@ export type NotifierOptions = {
  */
 export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, options: NotifierOptions = {}): Notifier {
   let alerter: Promise<string | null> | null = 'alerter' in options ? Promise.resolve(options.alerter ?? null) : null
-  const waiting: { kill(): void }[] = []
+  /** Alerters waiting for a click; `replaced` ones ended because a newer one of their group came. */
+  const waiting: { group: string | null; replaced: boolean; kill(): void }[] = []
   let pending: { target: Target; at: number } | null = null
 
   const findAlerter = () =>
@@ -148,12 +149,27 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
   const native = async (bin: string, note: Note) => {
     const { spawn } = await import('node:child_process')
     const started = Date.now()
+    const group = note.group ?? null
+    // A newer note of the same group (one chat, one meeting) takes the older one's place: end it
+    // here, marked, so its quiet exit is not taken for a failure.
+    for (const w of waiting) {
+      if (group && w.group === group && !w.replaced) {
+        w.replaced = true
+        w.kill()
+      }
+    }
     const child = spawn(bin, alerterArgs(note, await iconPath(), sender), { stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     child.stdout?.on('data', (c: Uint8Array) => (out += Buffer.from(c).toString('utf8')))
-    const entry = { kill: () => child.kill() }
+    const entry = { group, replaced: false, kill: () => child.kill() }
     waiting.push(entry)
-    while (waiting.length > MAX_WAITING) waiting.shift()?.kill()
+    while (waiting.length > MAX_WAITING) {
+      const old = waiting.shift()
+      if (old) {
+        old.replaced = true
+        old.kill()
+      }
+    }
     let failed = false
     child.on('error', (e: Error) => {
       failed = true
@@ -166,6 +182,7 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
         void open(note.target)
         return
       }
+      if (entry.replaced) return
       // Nothing shown (an old alerter, a bad flag, no permission): Orca's notification instead.
       if (failed || (code !== 0 && code !== null) || (!out.trim() && Date.now() - started < FAILED_FAST_MS)) {
         orca.log(`alerter showed nothing (exit ${code}); using Orca's notification`)
