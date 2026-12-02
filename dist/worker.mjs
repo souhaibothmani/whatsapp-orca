@@ -146290,6 +146290,13 @@ var SYSTEM = {
   [WAMessageStubType.CALL_MISSED_GROUP_VOICE]: () => "Missed group voice call",
   [WAMessageStubType.CALL_MISSED_GROUP_VIDEO]: () => "Missed group video call"
 };
+function isViewOnce(raw) {
+  if (!raw) return false;
+  if (raw.viewOnceMessage || raw.viewOnceMessageV2 || raw.viewOnceMessageV2Extension) return true;
+  const c3 = normalizeMessageContent(raw);
+  return !!(c3?.imageMessage?.viewOnce || c3?.videoMessage?.viewOnce || c3?.audioMessage?.viewOnce);
+}
+var FORWARDABLE = /* @__PURE__ */ new Set(["text", "image", "video", "gif", "voice", "audio", "document", "sticker", "location", "contact"]);
 function isShown(m2) {
   if (m2.messageStubType) return m2.messageStubType === WAMessageStubType.REVOKE || SYSTEM[m2.messageStubType] !== void 0;
   const c3 = normalizeMessageContent(m2.message);
@@ -146394,6 +146401,7 @@ function toMsg(m2, me, canon, transcript = null) {
     status: m2.key.fromMe ? STATUS[m2.status ?? 2] ?? "sent" : null,
     edited: false,
     forwarded: false,
+    viewOnce: false,
     mentions: [],
     transcript,
     location: null,
@@ -146411,6 +146419,7 @@ function toMsg(m2, me, canon, transcript = null) {
     }
     return { ...base, kind: "deleted", text: "" };
   }
+  if (isViewOnce(m2.message)) return { ...base, kind: "unsupported", viewOnce: true, text: "" };
   const c3 = content(m2.message);
   const raw = normalizeMessageContent(m2.message);
   const ctx = c3.context;
@@ -147737,6 +147746,7 @@ ${chat}`;
       p = (async () => {
         const m2 = await s.keyOf(chat, id);
         const msg = s.msg(chat, m2);
+        if (isViewOnce(m2.message)) bad('A "view once" message opens only on the phone');
         if (!msg.media) bad("This message has no file");
         if (msg.media.size > MEDIA_MAX) throw Object.assign(new Error("This file is too large to open here (over 64 MB). Open it on the phone."), { code: "invalid_params" });
         const buf = await s.download(m2);
@@ -147869,13 +147879,21 @@ ${chat}`;
     const targets = [...new Set(to.filter(isJid).map((j2) => s.store.canon(j2)))];
     if (!targets.length || targets.length > 5) bad("Forward to 1-5 chats");
     const m2 = await s.keyOf(chat, id);
-    if (!m2.message) bad("This message cannot be forwarded");
+    const kind = s.msg(chat, m2).kind;
+    if (!m2.message || isViewOnce(m2.message) || !FORWARDABLE.has(kind)) bad("This message cannot be forwarded");
+    const failed = [];
     let sent = 0;
     for (const t of targets) {
-      await s.send(t, { forward: m2 });
-      sent++;
+      try {
+        await s.send(t, { forward: m2 });
+        sent++;
+      } catch (e) {
+        log(`forward failed: ${e.message}`);
+        failed.push(t);
+      }
     }
-    return { sent };
+    if (!sent) throw new Error("The message was not forwarded. Is WhatsApp connected?");
+    return { sent, failed };
   });
   orca.panels.handle("message.delete", async ({ acct, chat, id }) => {
     const s = session(acct);

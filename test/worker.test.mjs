@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WAMessageStubType, proto } from 'baileys'
-import { isShown, previewLine, toMsg } from '../src/convert.ts'
+import { FORWARDABLE, isShown, isViewOnce, previewLine, toMsg } from '../src/convert.ts'
 import { Store } from '../src/store.ts'
 import { loadAuth } from '../src/auth.ts'
 import { Debounced, newKey, open, seal } from '../src/vault.ts'
@@ -187,4 +187,19 @@ test('QR matrix', () => {
   assert.equal(Buffer.from(q.bits, 'base64').length, Math.ceil((q.size * q.size) / 8))
   // The top-left finder: dark corner.
   assert.equal(Buffer.from(q.bits, 'base64')[0] >> 7, 1)
+})
+
+test('view once: hidden, not forwardable', () => {
+  const wrapped = wa('v1', { viewOnceMessageV2: { message: { imageMessage: { mimetype: 'image/jpeg', caption: 'secret' } } } })
+  const flagged = wa('v2', { videoMessage: { viewOnce: true, mimetype: 'video/mp4' } })
+  for (const m of [wrapped, flagged]) {
+    assert.equal(isViewOnce(m.message), true)
+    const msg = toMsg(m, ME, canon)
+    assert.equal(msg.viewOnce, true)
+    assert.equal(msg.media, null)
+    assert.equal(msg.text, '')
+  }
+  assert.equal(isViewOnce(wa('n', { imageMessage: { mimetype: 'image/jpeg' } }).message), false)
+  assert.equal(FORWARDABLE.has('poll'), false)
+  assert.equal(FORWARDABLE.has('document'), true)
 })

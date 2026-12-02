@@ -29,6 +29,9 @@ here. The phone stays the main device.
      Orca's save dialog; text files (txt, csv, json…) and pictures also preview in the panel.
    - Hover a message to react, reply, **forward** (to up to 5 chats, marked "Forwarded" as in
      WhatsApp), copy, edit or delete your own (for everyone), or save its file.
+     Forwarding reuses WhatsApp's copy of a file: a very old photo or document whose copy WhatsApp
+     has deleted arrives without its file. "View once" messages are shown only as a line here: they
+     open, and stay, on the phone.
      Arrow Up in the empty box edits your last message (within 15 minutes).
    - **Send**: Enter sends, Shift+Enter adds a line. The paperclip (or paste, or drop) attaches up to
      10 files of any type, up to 64 MB each; photos and MP4 videos go as photos and videos unless

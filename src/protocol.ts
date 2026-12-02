@@ -91,6 +91,8 @@ export type Msg = {
   status: 'pending' | 'sent' | 'delivered' | 'read' | 'error' | null
   edited: boolean
   forwarded: boolean
+  /** "View once": shown on the phone only; never saved, opened or forwarded here. */
+  viewOnce: boolean
   mentions: string[]
   transcript: string | null
   location: { lat: number; lng: number; name: string | null } | null
@@ -130,7 +132,7 @@ declare module 'orca' {
     'message.send': { input: { acct: string; chat: string; text: string; replyTo?: string; mentions?: string[] }; output: Msg }
     'message.react': { input: { acct: string; chat: string; id: string; emoji: string }; output: { ok: true } }
     /** Forwards one message to up to 5 chats, as WhatsApp allows. */
-    'message.forward': { input: { acct: string; chat: string; id: string; to: string[] }; output: { sent: number } }
+    'message.forward': { input: { acct: string; chat: string; id: string; to: string[] }; output: { sent: number; failed: string[] } }
     'message.delete': { input: { acct: string; chat: string; id: string }; output: { ok: true } }
     'message.edit': { input: { acct: string; chat: string; id: string; text: string }; output: { ok: true } }
     'chat.read': { input: { acct: string; chat: string }; output: { ok: true } }

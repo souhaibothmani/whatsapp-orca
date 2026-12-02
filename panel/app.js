@@ -25,6 +25,9 @@ import {
   userPart
 } from './logic.js'
 
+/** Kinds that can be forwarded (as the worker's list). */
+const FORWARDABLE = new Set(['text', 'image', 'video', 'gif', 'voice', 'audio', 'document', 'sticker', 'location', 'contact'])
+
 const orca = window.orca
 const root = document.getElementById('root')
 root.tabIndex = -1
@@ -169,6 +172,12 @@ const S = {
   toast: null
 }
 
+/**
+ * Players live outside the page (the page is redrawn): one Audio per message, by media key. The
+ * drawn player reads its state and is updated in place while it plays.
+ */
+const players = new Map()
+
 function saveNav() {
   try {
     localStorage.setItem(NAV_KEY, JSON.stringify({ acct: S.nav.acct, chat: S.nav.screen === 'chat' ? S.nav.chat : null }))
@@ -182,7 +191,13 @@ const N = (jid) => (jid === S.me ? 'You' : nameOf(S.names, jid))
 
 function go(nav) {
   const before = `${S.nav.acct}/${S.nav.chat}`
+  const acctBefore = S.nav.acct
   S.nav = { ...S.nav, ...nav }
+  if (`${S.nav.acct}/${S.nav.chat}` !== before || S.nav.screen !== 'chat') {
+    // A voice is heard only with its player on screen: leaving the chat stops it.
+    for (const p of players.values()) p.audio.pause()
+  }
+  if (S.nav.acct !== acctBefore) players.clear()
   if (`${S.nav.acct}/${S.nav.chat}` !== before) {
     if (S.chat) S.drafts.set(S.chat.id, draftText())
     S.replyTo = null
@@ -220,6 +235,10 @@ async function loadAccounts() {
 
 function setAccounts(accounts) {
   S.accounts = accounts
+  if (!accounts.some((a) => a.id === S.nav.acct)) {
+    for (const p of players.values()) p.audio.pause()
+    players.clear()
+  }
   if (!accounts.some((a) => a.id === S.nav.acct)) {
     const first = accounts[0]
     S.nav = { screen: first ? 'home' : 'home', acct: first?.id ?? null, chat: null }
@@ -811,6 +830,7 @@ function jumpTo(id) {
 }
 
 function body(m, auto) {
+  if (m.viewOnce) return h('div', { class: 'deleted' }, 'View once message. Open it on the phone.')
   const caption = m.text ? h('div', { class: 'text' }, richText(m.text, m.mentions)) : null
   switch (m.kind) {
     case 'text':
@@ -979,11 +999,6 @@ let speed = (() => {
   }
 })()
 
-/**
- * Players live outside the page (the page is redrawn): one Audio per message, by media key. The
- * drawn player reads its state and is updated in place while it plays.
- */
-const players = new Map()
 const BARS = 40
 
 /** 40 bar heights (0-1): WhatsApp's own for a voice message, else a steady pattern from the id. */
@@ -1067,7 +1082,11 @@ async function togglePlay(m) {
 
 function seek(m, ev) {
   const p = playerOf(m)
-  if (!p || !Number.isFinite(p.audio.duration)) return void togglePlay(m)
+  if (!p || !Number.isFinite(p.audio.duration)) {
+    // Not loaded yet: the click starts it. Playing with no known length: nothing to jump to.
+    if (!p || p.audio.paused) void togglePlay(m)
+    return
+  }
   const r = ev.currentTarget.getBoundingClientRect()
   p.audio.currentTime = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * p.audio.duration
   if (p.audio.paused) void togglePlay(m)
@@ -1266,7 +1285,7 @@ function actions(m) {
     QUICK_REACTIONS.slice(0, 3).map((em) => h('button', { class: 'quick', 'aria-label': `React ${em}`, tip: `React ${em}`, onclick: () => react(m, em) }, em)),
     iconButton('smile', 'More reactions', () => ((S.emojiFor = m.id), (S.emojiQuery = ''), render(), root.querySelector('[data-k="emoji-q"]')?.focus())),
     readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
-    m.kind !== 'system' ? iconButton('forward', 'Forward', () => openForward(m)) : null,
+    FORWARDABLE.has(m.kind) && !m.viewOnce ? iconButton('forward', 'Forward', () => openForward(m)) : null,
     m.text ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text) ? 'Copied' : 'Copy failed')) : null,
     canEdit ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     m.fromMe ? iconButton('trash', 'Delete for everyone', () => ((S.confirm = { text: 'Delete this message for everyone?', label: 'Delete', action: () => request('message.delete', { acct: S.nav.acct, chat: chat.id, id: m.id }) }), render())) : null,
@@ -1428,7 +1447,14 @@ function forwardBox() {
             f.sending = true
             render()
             try {
-              const { sent } = await request('message.forward', { acct: S.nav.acct, chat: f.from, id: f.msg.id, to: f.picked }, LONG)
+              const { sent, failed } = await request('message.forward', { acct: S.nav.acct, chat: f.from, id: f.msg.id, to: f.picked }, LONG)
+              if (failed?.length) {
+                // Only the chats that failed stay picked, so a retry does not send twice.
+                f.picked = f.picked.filter((id) => failed.includes(id))
+                f.sending = false
+                S.error = `Forwarded to ${sent}; not to ${failed.map((id) => N(id)).join(', ')}. Try those again.`
+                return render()
+              }
               S.forward = null
               toast(`Forwarded to ${sent} chat${sent === 1 ? '' : 's'}`)
             } catch (e) {

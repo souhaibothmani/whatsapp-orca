@@ -49,6 +49,17 @@ const SYSTEM: Partial<Record<number, (who: string, args: string[]) => string>> =
   [WAMessageStubType.CALL_MISSED_GROUP_VIDEO]: () => 'Missed group video call'
 }
 
+/** A "view once" photo, video or voice: the sender allows one look, on the phone. */
+export function isViewOnce(raw: WAMessageContent | null | undefined): boolean {
+  if (!raw) return false
+  if (raw.viewOnceMessage || raw.viewOnceMessageV2 || raw.viewOnceMessageV2Extension) return true
+  const c = normalizeMessageContent(raw)
+  return !!(c?.imageMessage?.viewOnce || c?.videoMessage?.viewOnce || c?.audioMessage?.viewOnce)
+}
+
+/** Kinds that can be forwarded (WhatsApp's own list, less polls and events). */
+export const FORWARDABLE = new Set<MsgKind>(['text', 'image', 'video', 'gif', 'voice', 'audio', 'document', 'sticker', 'location', 'contact'])
+
 /** True when the message has something to show in a chat. */
 export function isShown(m: WAMessage): boolean {
   if (m.messageStubType) return m.messageStubType === WAMessageStubType.REVOKE || SYSTEM[m.messageStubType] !== undefined
@@ -175,6 +186,7 @@ export function toMsg(m: WAMessage, me: string, canon: (jid: string) => string, 
     status: m.key.fromMe ? (STATUS[m.status ?? 2] ?? 'sent') : null,
     edited: false,
     forwarded: false,
+    viewOnce: false,
     mentions: [],
     transcript,
     location: null,
@@ -192,6 +204,7 @@ export function toMsg(m: WAMessage, me: string, canon: (jid: string) => string, 
     }
     return { ...base, kind: 'deleted', text: '' }
   }
+  if (isViewOnce(m.message)) return { ...base, kind: 'unsupported', viewOnce: true, text: '' }
   const c = content(m.message)
   const raw = normalizeMessageContent(m.message)
   const ctx = c.context

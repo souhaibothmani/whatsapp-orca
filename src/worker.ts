@@ -5,7 +5,7 @@ import type { AnyMessageContent, WAMessage } from 'baileys'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import QRCode from 'qrcode'
-import { previewLine, userPart } from './convert.ts'
+import { FORWARDABLE, isViewOnce, previewLine, userPart } from './convert.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
 import { Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
@@ -345,6 +345,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       p = (async () => {
         const m = await s.keyOf(chat, id)
         const msg = s.msg(chat, m)
+        if (isViewOnce(m.message)) bad('A "view once" message opens only on the phone')
         if (!msg.media) bad('This message has no file')
         if (msg.media.size > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 64 MB). Open it on the phone.'), { code: 'invalid_params' })
         const buf = await s.download(m)
@@ -519,13 +520,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     const targets = [...new Set(to.filter(isJid).map((j) => s.store.canon(j)))]
     if (!targets.length || targets.length > 5) bad('Forward to 1-5 chats')
     const m = await s.keyOf(chat, id)
-    if (!m.message) bad('This message cannot be forwarded')
+    const kind = s.msg(chat, m).kind
+    if (!m.message || isViewOnce(m.message) || !FORWARDABLE.has(kind)) bad('This message cannot be forwarded')
+    // Each chat on its own: one that fails does not stop the others, and is named in the answer.
+    const failed: string[] = []
     let sent = 0
     for (const t of targets) {
-      await s.send(t, { forward: m })
-      sent++
+      try {
+        await s.send(t, { forward: m })
+        sent++
+      } catch (e) {
+        log(`forward failed: ${(e as Error).message}`)
+        failed.push(t)
+      }
     }
-    return { sent }
+    if (!sent) throw new Error('The message was not forwarded. Is WhatsApp connected?')
+    return { sent, failed }
   })
 
   orca.panels.handle('message.delete', async ({ acct, chat, id }) => {
