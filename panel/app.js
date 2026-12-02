@@ -31,7 +31,37 @@ const FORWARDABLE = new Set(['text', 'image', 'video', 'gif', 'voice', 'audio', 
 const orca = window.orca
 const root = document.getElementById('root')
 root.tabIndex = -1
-const request = (name, input, options) => orca.plugin.request(name, input, options)
+/**
+ * Orca lets a panel send at most 600 messages to its worker in 10 s; past that every request fails
+ * with "too many messages". All requests go through here: at most 450 in any 10 s, and a refusal
+ * that says when to try again is tried again.
+ */
+const RATE_LIMIT = 450
+const RATE_WINDOW = 10_000
+const sentAt = []
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+async function slot() {
+  for (;;) {
+    const now = Date.now()
+    while (sentAt.length && now - sentAt[0] >= RATE_WINDOW) sentAt.shift()
+    if (sentAt.length < RATE_LIMIT) {
+      sentAt.push(now)
+      return
+    }
+    await wait(RATE_WINDOW - (now - sentAt[0]) + 10)
+  }
+}
+async function request(name, input, options) {
+  for (let attempt = 0; ; attempt++) {
+    await slot()
+    try {
+      return await orca.plugin.request(name, input, options)
+    } catch (e) {
+      if (e?.code !== 'rate_limited' || attempt >= 10 || options?.signal?.aborted) throw e
+      await wait(Math.min(10_000, Math.max(250, Number(e.retryAfterMs) || 1000)))
+    }
+  }
+}
 const LONG = { timeoutMs: 120_000 }
 const NAV_KEY = 'whatsapp.nav'
 /** Files go to the worker in pieces: Orca caps a panel request at 66,560 bytes. */
@@ -415,7 +445,8 @@ function wantAvatars(ids) {
       for (const [id, data] of Object.entries(got)) S.avatars.set(`${acct}/${id}`, data)
       render()
     } catch {
-      for (const id of ids) S.avatars.delete(`${acct}/${id}`)
+      // Not asked again on every redraw: a failed picture waits for the next chat list load.
+      for (const id of ids) S.avatars.set(`${acct}/${id}`, null)
     }
     if (avatarQueue.size) wantAvatars([])
   }, 150)
@@ -657,11 +688,22 @@ async function loadOlder() {
   }
 }
 
+/** Marks the open chat read; a busy chat sends it at most once every 3 s. */
+let readTimer = null
+let readAt = 0
 function markRead() {
   const row = chatRow(S.chat?.id)
   if (!S.chat || document.visibilityState !== 'visible') return
   if (row) row.unread = 0
-  void request('chat.read', { acct: S.nav.acct, chat: S.chat.id }).catch(() => undefined)
+  if (readTimer) return
+  const run = () => {
+    readTimer = null
+    readAt = Date.now()
+    if (S.chat && S.nav.screen === 'chat') void request('chat.read', { acct: S.nav.acct, chat: S.chat.id }).catch(() => undefined)
+  }
+  const since = Date.now() - readAt
+  if (since >= 3000) run()
+  else readTimer = setTimeout(run, 3000 - since)
 }
 
 async function loadGroup(show) {

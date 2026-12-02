@@ -155,6 +155,14 @@ const handlers = {
 window.orca = {
   plugin: {
     request: async (name, input) => {
+      // Orca's frame refuses past its rate (600 in 10 s); a test can lower it with window.__limit.
+      const now = Date.now()
+      window.__sent = (window.__sent ?? []).filter((t) => now - t < 10_000)
+      if (window.__sent.length >= (window.__limit ?? 600)) {
+        window.__refused = (window.__refused ?? 0) + 1
+        throw Object.assign(new Error('too many messages'), { code: 'rate_limited', retryAfterMs: 10_000 - (now - window.__sent[0]) })
+      }
+      window.__sent.push(now)
       window.__calls.push({ name, input })
       const fn = handlers[name]
       if (!fn) throw Object.assign(new Error(`no handler ${name}`), { code: 'unknown_method' })

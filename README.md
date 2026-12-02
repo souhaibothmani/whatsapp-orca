@@ -108,7 +108,9 @@ keys), so every account must be linked again.
 - `src/stt.ts`, `src/stt-worker.ts`: the transcription thread (Ogg Opus decoding, Whisper).
 - `panel/`: the screens, plain DOM in Orca's sandboxed frame, coloured from the `--orca-*` theme.
   The frame has no network: files come from the worker in pieces of 600 KB, uploads go to it in
-  pieces of 45 KB (Orca caps a panel request at 66,560 bytes).
+  pieces of 45 KB (Orca caps a panel request at 66,560 bytes). Orca also lets a panel send at most 600
+  messages in 10 s: every request goes through one queue that keeps under 450, and a refusal
+  ("too many messages") is tried again after the wait Orca gives.
 
 Orca installs a plugin from Git and never runs npm, so the worker and its libraries are bundled
 into `dist/worker.mjs` and `dist/stt-worker.mjs`, which are committed. After changing `src/`:

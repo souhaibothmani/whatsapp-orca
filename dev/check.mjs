@@ -183,10 +183,27 @@ await page.keyboard.type('x')
 if (!(await page.isVisible('[aria-label="Send"]'))) fail('typing did not bring back the send button')
 await page.fill(compose, '')
 
+// Orca's rate limit: with the frame refusing past 6 requests in 10 s, an 8-piece upload arrives
+// (the panel waits and tries again) and no "too many messages" shows.
+await page.evaluate(() => {
+  window.__sent = []
+  window.__limit = 6
+})
+await page.setInputFiles('[data-k="file-input"]', { name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(350_000, 1) })
+await page.waitForSelector('.attachment')
+await page.keyboard.press('Enter')
+await page.waitForFunction(() => window.__uploaded?.name === 'big.bin', null, { timeout: 45_000 })
+if ((await page.evaluate(() => window.__uploaded.bytes)) !== 350_000) fail('rate-limited upload lost bytes')
+if (!(await page.evaluate(() => window.__refused > 0))) fail('the test limit was never hit')
+if (await page.isVisible('text=too many messages')) fail('rate limit shown to the user')
+await page.evaluate(() => (window.__limit = 600))
+
 // A new message arrives while the chat is open: it shows and the chat is read.
 const readsBefore = (await calls('chat.read')).length
 await page.evaluate(() => window.__incoming('Great, thanks!'))
 await page.waitForSelector('text=Great, thanks!')
+// Reads go at most once every 3 s.
+await page.waitForTimeout(3200)
 if ((await calls('chat.read')).length <= readsBefore) fail('new message not marked read')
 
 // Group info: members with admins first.
