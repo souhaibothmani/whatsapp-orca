@@ -187678,6 +187678,7 @@ var Session = class {
         if (update.messageStubType) {
           next.messageStubType = update.messageStubType;
           next.message = null;
+          this.hooks.mediaGone(chat, key.id);
         } else if (update.message) {
           const edited = normalizeMessageContent(update.message);
           if (edited && getContentType(edited)) {
@@ -187724,6 +187725,7 @@ var Session = class {
     for (const key of d.keys) {
       if (!key.id || !key.remoteJid) continue;
       const chat = this.chatOf(key);
+      this.hooks.mediaGone(chat, key.id);
       const out = await this.store.update(chat, key.id, (m2) => ({ ...m2, message: null, messageStubType: WAMessageStubType.REVOKE }));
       if (out) changed.set(chat, [...changed.get(chat) ?? [], this.msg(chat, out)]);
     }
@@ -187824,10 +187826,9 @@ var Session = class {
     const sock = this.ready();
     return downloadMediaMessage(m2, "buffer", {}, { logger: this.logger(), reuploadRequest: (msg) => sock.updateMediaMessage(msg) });
   }
+  /** The picture's URL, null when there is none; any other failure throws (the caller decides). */
   async avatar(jid) {
-    const sock = this.sock;
-    if (!sock || this.status !== "open") return null;
-    return await sock.profilePictureUrl(jid, "preview").catch(() => void 0) ?? null;
+    return await this.ready().profilePictureUrl(jid, "preview") ?? null;
   }
 };
 
@@ -187966,7 +187967,9 @@ var MediaDisk = class {
     this.log = log;
   }
   trimming = null;
-  sinceTrim = 0;
+  /** Starts high: the first file of a worker's life measures the folder (no trim since the last run). */
+  sinceTrim = Number.POSITIVE_INFINITY;
+  gone = false;
   path(id) {
     return join7(this.dir, `${fileName(id)}.enc`);
   }
@@ -187991,7 +187994,7 @@ var MediaDisk = class {
     }
   }
   async put(id, buf, mime) {
-    if (buf.length > this.maxBytes / 4) return;
+    if (this.gone || buf.length > this.maxBytes / 4) return;
     const m2 = Buffer.from(mime.slice(0, 200), "utf8");
     const head = Buffer.alloc(2);
     head.writeUInt16BE(m2.length);
@@ -188002,13 +188005,26 @@ var MediaDisk = class {
       this.trimming ??= this.trim().finally(() => this.trimming = null);
     }
   }
+  /** A message deleted for everyone: its file goes at once. */
+  async drop(id) {
+    await rm4(this.path(id), { force: true }).catch(() => void 0);
+  }
+  /** For good: the account is gone, nothing more is written. */
+  cancel() {
+    this.gone = true;
+  }
   async trim() {
-    let names;
+    let all;
     try {
-      names = (await readdir(this.dir)).filter((n) => n.endsWith(".enc"));
+      all = await readdir(this.dir);
     } catch {
       return;
     }
+    for (const n of all.filter((x2) => x2.endsWith(".tmp"))) {
+      const s = await stat(join7(this.dir, n)).catch(() => null);
+      if (s && Date.now() - s.mtimeMs > 36e5) await rm4(join7(this.dir, n), { force: true }).catch(() => void 0);
+    }
+    const names = all.filter((n) => n.endsWith(".enc"));
     const files = (await Promise.all(
       names.map(async (n) => {
         const s = await stat(join7(this.dir, n)).catch(() => null);
@@ -188023,6 +188039,7 @@ var MediaDisk = class {
     }
   }
 };
+var AVATARS_MAX = 2e3;
 var AvatarDisk = class {
   constructor(path, key, log) {
     this.path = path;
@@ -188036,6 +188053,7 @@ var AvatarDisk = class {
   map = null;
   loading = null;
   writer;
+  gone = false;
   load() {
     if (this.map) return Promise.resolve(this.map);
     this.loading ??= readSealed(this.path, this.key).catch(() => null).then((text) => {
@@ -188048,14 +188066,22 @@ var AvatarDisk = class {
     return (await this.load()).get(jid);
   }
   async set(jid, d) {
-    ;
-    (await this.load()).set(jid, { d, at: Date.now() });
+    const map = await this.load();
+    if (this.gone) return;
+    map.delete(jid);
+    map.set(jid, { d, at: Date.now() });
+    if (map.size > AVATARS_MAX) {
+      const old = [...map.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, map.size - AVATARS_MAX);
+      for (const [k2] of old) map.delete(k2);
+    }
     this.writer.mark();
   }
   flush() {
     return this.writer.flush();
   }
+  /** For good: the account is gone, nothing more is written. */
   cancel() {
+    this.gone = true;
     this.writer.cancel();
   }
 };
@@ -188438,7 +188464,12 @@ ${chat}`;
       },
       chats: () => later(`chats.${acct}`, 500, () => orca.panels.post("chats.changed", { acct })),
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
-      incoming: (chat, msgs) => void notify(acct, chat, msgs)
+      incoming: (chat, msgs) => void notify(acct, chat, msgs),
+      mediaGone: (chat, id) => {
+        dropMedia(`${acct}/${chat}/${id}`);
+        const s = sessions.get(acct);
+        if (s) void diskOf(s).media.drop(`${chat}/${id}`);
+      }
     };
   }
   async function startAll() {
@@ -188489,6 +188520,7 @@ ${chat}`;
     const d = disks.get(acct);
     disks.delete(acct);
     d?.avatars.cancel();
+    d?.media.cancel();
     await d?.avatars.flush().catch(() => void 0);
     await s?.remove().catch((e) => log(`account files not removed: ${e.message}`));
     await editList((list) => list.filter((x2) => x2.id !== acct));
@@ -188984,8 +189016,20 @@ ${chat}`;
   });
   let avatarLogAt = 0;
   async function fetchAvatar(s, jid) {
+    let url;
     try {
-      const url = await s.avatar(jid);
+      url = await s.avatar(jid);
+    } catch (e) {
+      const status = e.output?.statusCode;
+      const text = e.message;
+      if (status === 404 || status === 401 || /item-not-found|not-authorized/.test(text)) return null;
+      if (Date.now() - avatarLogAt > 6e4) {
+        avatarLogAt = Date.now();
+        log(`profile picture not asked (${jid.split("@")[1]}): ${text}${status ? ` (${status})` : ""}`);
+      }
+      return void 0;
+    }
+    try {
       if (!url) return null;
       if (new URL(url).protocol !== "https:") return null;
       const res = await fetch(url, { signal: AbortSignal.timeout(15e3) });
@@ -189003,6 +189047,26 @@ ${chat}`;
     }
   }
   const refreshing = /* @__PURE__ */ new Set();
+  const refreshQueue = [];
+  let refreshers = 0;
+  function refreshLater(s, jid) {
+    const k2 = `${s.id}/${jid}`;
+    if (refreshing.has(k2)) return;
+    refreshing.add(k2);
+    refreshQueue.push({ s, jid });
+    while (refreshers < 3 && refreshQueue.length) {
+      refreshers++;
+      void (async () => {
+        for (let job = refreshQueue.shift(); job; job = refreshQueue.shift()) {
+          if (sessions.get(job.s.id) === job.s && job.s.status === "open") {
+            const d = await fetchAvatar(job.s, job.jid);
+            if (d !== void 0) await diskOf(job.s).avatars.set(job.jid, d);
+          }
+          refreshing.delete(`${job.s.id}/${job.jid}`);
+        }
+      })().finally(() => refreshers--);
+    }
+  }
   orca.panels.handle("avatars.get", async ({ acct, ids }) => {
     const s = session(acct);
     const disk = diskOf(s).avatars;
@@ -189014,12 +189078,7 @@ ${chat}`;
       if (hit) {
         out[jid] = hit.d;
         const fresh = hit.d ? AVATAR_FRESH : AVATAR_NONE_FRESH;
-        if (Date.now() - hit.at > fresh && !refreshing.has(`${s.id}/${jid}`) && s.status === "open") {
-          refreshing.add(`${s.id}/${jid}`);
-          void fetchAvatar(s, jid).then(async (d) => {
-            if (d !== void 0) await disk.set(jid, d);
-          }).finally(() => refreshing.delete(`${s.id}/${jid}`));
-        }
+        if (Date.now() - hit.at > fresh && s.status === "open") refreshLater(s, jid);
       } else ask.push(jid);
     }
     let i = 0;

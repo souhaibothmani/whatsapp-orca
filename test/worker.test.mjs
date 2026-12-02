@@ -258,6 +258,13 @@ test('disk caches: files sealed, least used trimmed, pictures kept across restar
   // Too big for the cache (a quarter of it): not kept.
   await disk.put('c/big', Buffer.alloc(400), 'x/y')
   assert.equal(await disk.get('c/big'), null)
+  // Deleted for everyone: the file goes. After the account is removed nothing is written.
+  await disk.put('c/gone', Buffer.from('x'), 'x/y')
+  await disk.drop('c/gone')
+  assert.equal(await disk.get('c/gone'), null)
+  disk.cancel()
+  await disk.put('c/late', Buffer.from('x'), 'x/y')
+  assert.equal(await disk.get('c/late'), null)
   const a = new AvatarDisk(join(dir, 'avatars.enc'), key, () => undefined)
   await a.set('1@s.whatsapp.net', 'data:image/jpeg;base64,AA==')
   await a.set('2@s.whatsapp.net', null)

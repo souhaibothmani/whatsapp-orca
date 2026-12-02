@@ -35,6 +35,8 @@ export type SessionHooks = {
   messages(chat: string, msgs: Msg[], fresh: boolean): void
   /** New messages from others, live (not history): for desktop notifications. */
   incoming(chat: string, msgs: WAMessage[]): void
+  /** A message deleted for everyone (or here): its downloaded file goes too. */
+  mediaGone(chat: string, id: string): void
 }
 
 /** WhatsApp Web's current version, asked once per worker life (5 s at most). */
@@ -453,6 +455,7 @@ export class Session {
         if (update.messageStubType) {
           next.messageStubType = update.messageStubType
           next.message = null
+          this.hooks.mediaGone(chat, key.id!)
         } else if (update.message) {
           const edited = normalizeMessageContent(update.message)
           if (edited && getContentType(edited)) {
@@ -502,6 +505,7 @@ export class Session {
     for (const key of d.keys) {
       if (!key.id || !key.remoteJid) continue
       const chat = this.chatOf(key)
+      this.hooks.mediaGone(chat, key.id)
       const out = await this.store.update(chat, key.id, (m) => ({ ...m, message: null, messageStubType: WAMessageStubType.REVOKE }))
       if (out) changed.set(chat, [...(changed.get(chat) ?? []), this.msg(chat, out)])
     }
@@ -616,9 +620,8 @@ export class Session {
     return downloadMediaMessage(m, 'buffer', {}, { logger: this.logger(), reuploadRequest: (msg) => sock.updateMediaMessage(msg) })
   }
 
+  /** The picture's URL, null when there is none; any other failure throws (the caller decides). */
   async avatar(jid: string): Promise<string | null> {
-    const sock = this.sock
-    if (!sock || this.status !== 'open') return null
-    return (await sock.profilePictureUrl(jid, 'preview').catch(() => undefined)) ?? null
+    return (await this.ready().profilePictureUrl(jid, 'preview')) ?? null
   }
 }

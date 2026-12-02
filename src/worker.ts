@@ -206,7 +206,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       },
       chats: () => later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct })),
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
-      incoming: (chat, msgs) => void notify(acct, chat, msgs)
+      incoming: (chat, msgs) => void notify(acct, chat, msgs),
+      mediaGone: (chat, id) => {
+        dropMedia(`${acct}/${chat}/${id}`)
+        const s = sessions.get(acct)
+        if (s) void diskOf(s).media.drop(`${chat}/${id}`)
+      }
     }
   }
 
@@ -264,6 +269,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const d = disks.get(acct)
     disks.delete(acct)
     d?.avatars.cancel()
+    d?.media.cancel()
     await d?.avatars.flush().catch(() => undefined)
     await s?.remove().catch((e) => log(`account files not removed: ${(e as Error).message}`))
     await editList((list) => list.filter((x) => x.id !== acct))
@@ -848,9 +854,24 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Last reason a profile picture failed, logged at most once a minute (they are many). */
   let avatarLogAt = 0
+  /** The picture as a data URL; null when there is none (or it is hidden); undefined when unknown. */
   async function fetchAvatar(s: Session, jid: string): Promise<string | null | undefined> {
+    let url: string | null
     try {
-      const url = await s.avatar(jid)
+      url = await s.avatar(jid)
+    } catch (e) {
+      const status = (e as { output?: { statusCode?: number } }).output?.statusCode
+      const text = (e as Error).message
+      // No picture, or one this account may not see: a real answer, kept a day.
+      if (status === 404 || status === 401 || /item-not-found|not-authorized/.test(text)) return null
+      // Anything else (too many asks, a timeout, offline) is not an answer: not kept, logged.
+      if (Date.now() - avatarLogAt > 60_000) {
+        avatarLogAt = Date.now()
+        log(`profile picture not asked (${jid.split('@')[1]}): ${text}${status ? ` (${status})` : ''}`)
+      }
+      return undefined
+    }
+    try {
       if (!url) return null
       if (new URL(url).protocol !== 'https:') return null
       const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
@@ -868,7 +889,28 @@ export default function activate(orca: OrcaWorkerApi): void {
       return undefined
     }
   }
+  /** Old pictures to ask again, three at a time, in the background. */
   const refreshing = new Set<string>()
+  const refreshQueue: { s: Session; jid: string }[] = []
+  let refreshers = 0
+  function refreshLater(s: Session, jid: string) {
+    const k = `${s.id}/${jid}`
+    if (refreshing.has(k)) return
+    refreshing.add(k)
+    refreshQueue.push({ s, jid })
+    while (refreshers < 3 && refreshQueue.length) {
+      refreshers++
+      void (async () => {
+        for (let job = refreshQueue.shift(); job; job = refreshQueue.shift()) {
+          if (sessions.get(job.s.id) === job.s && job.s.status === 'open') {
+            const d = await fetchAvatar(job.s, job.jid)
+            if (d !== undefined) await diskOf(job.s).avatars.set(job.jid, d)
+          }
+          refreshing.delete(`${job.s.id}/${job.jid}`)
+        }
+      })().finally(() => refreshers--)
+    }
+  }
   orca.panels.handle('avatars.get', async ({ acct, ids }) => {
     const s = session(acct)
     const disk = diskOf(s).avatars
@@ -881,14 +923,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         // Shown at once from disk; an old one is refreshed in the background for next time.
         out[jid] = hit.d
         const fresh = hit.d ? AVATAR_FRESH : AVATAR_NONE_FRESH
-        if (Date.now() - hit.at > fresh && !refreshing.has(`${s.id}/${jid}`) && s.status === 'open') {
-          refreshing.add(`${s.id}/${jid}`)
-          void fetchAvatar(s, jid)
-            .then(async (d) => {
-              if (d !== undefined) await disk.set(jid, d)
-            })
-            .finally(() => refreshing.delete(`${s.id}/${jid}`))
-        }
+        if (Date.now() - hit.at > fresh && s.status === 'open') refreshLater(s, jid)
       } else ask.push(jid)
     }
     let i = 0

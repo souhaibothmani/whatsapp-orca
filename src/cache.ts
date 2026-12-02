@@ -7,7 +7,9 @@ import { Debounced, fileName, openBytes, readSealed, writeSealed } from './vault
 /** Files of one account, kept until the folder passes `maxBytes`; then the least used go. */
 export class MediaDisk {
   private trimming: Promise<void> | null = null
-  private sinceTrim = 0
+  /** Starts high: the first file of a worker's life measures the folder (no trim since the last run). */
+  private sinceTrim = Number.POSITIVE_INFINITY
+  private gone = false
 
   constructor(
     private readonly dir: string,
@@ -43,7 +45,7 @@ export class MediaDisk {
   }
 
   async put(id: string, buf: Buffer, mime: string): Promise<void> {
-    if (buf.length > this.maxBytes / 4) return
+    if (this.gone || buf.length > this.maxBytes / 4) return
     const m = Buffer.from(mime.slice(0, 200), 'utf8')
     const head = Buffer.alloc(2)
     head.writeUInt16BE(m.length)
@@ -56,13 +58,29 @@ export class MediaDisk {
     }
   }
 
+  /** A message deleted for everyone: its file goes at once. */
+  async drop(id: string): Promise<void> {
+    await rm(this.path(id), { force: true }).catch(() => undefined)
+  }
+
+  /** For good: the account is gone, nothing more is written. */
+  cancel(): void {
+    this.gone = true
+  }
+
   async trim(): Promise<void> {
-    let names: string[]
+    let all: string[]
     try {
-      names = (await readdir(this.dir)).filter((n) => n.endsWith('.enc'))
+      all = await readdir(this.dir)
     } catch {
       return
     }
+    // Half-written files of a crash.
+    for (const n of all.filter((x) => x.endsWith('.tmp'))) {
+      const s = await stat(join(this.dir, n)).catch(() => null)
+      if (s && Date.now() - s.mtimeMs > 3600_000) await rm(join(this.dir, n), { force: true }).catch(() => undefined)
+    }
+    const names = all.filter((n) => n.endsWith('.enc'))
     const files = (
       await Promise.all(
         names.map(async (n) => {
@@ -81,12 +99,15 @@ export class MediaDisk {
 }
 
 type Avatar = { d: string | null; at: number }
+/** Pictures kept per account; past this the oldest asked go. */
+const AVATARS_MAX = 2000
 
 /** Profile pictures of one account: shown at once from disk, asked again when old. */
 export class AvatarDisk {
   private map: Map<string, Avatar> | null = null
   private loading: Promise<Map<string, Avatar>> | null = null
   private writer: Debounced
+  private gone = false
 
   constructor(
     private readonly path: string,
@@ -116,7 +137,14 @@ export class AvatarDisk {
   }
 
   async set(jid: string, d: string | null): Promise<void> {
-    ;(await this.load()).set(jid, { d, at: Date.now() })
+    const map = await this.load()
+    if (this.gone) return
+    map.delete(jid)
+    map.set(jid, { d, at: Date.now() })
+    if (map.size > AVATARS_MAX) {
+      const old = [...map.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, map.size - AVATARS_MAX)
+      for (const [k] of old) map.delete(k)
+    }
     this.writer.mark()
   }
 
@@ -124,7 +152,9 @@ export class AvatarDisk {
     return this.writer.flush()
   }
 
+  /** For good: the account is gone, nothing more is written. */
   cancel(): void {
+    this.gone = true
     this.writer.cancel()
   }
 }
