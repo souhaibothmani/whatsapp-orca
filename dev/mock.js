@@ -52,6 +52,7 @@ const chats = () => [
 const listeners = {}
 const emit = (event, payload) => setTimeout(() => (listeners[event] ?? []).forEach((f) => f(structuredClone(payload))), 0)
 window.__calls = []
+window.__emit = emit
 window.__saved = []
 window.__opened = []
 const uploads = {}
@@ -147,6 +148,12 @@ const handlers = {
   // As the worker: the emoji of my own messages and reactions kept here.
   'emoji.seed': () => ({ counts: { '🙏': 3, '😂': 1 }, messages: 4, done: true }),
   'avatars.get': ({ ids }) => Object.fromEntries(ids.map((i) => [i, null])),
+  // As the worker: the target an Orca notification left (window.__pending), once.
+  'notify.pending': () => {
+    const target = window.__pending ?? null
+    window.__pending = null
+    return { target }
+  },
   'search.run': ({ query }) => {
     const hits = []
     for (const [chat, list] of Object.entries(history)) for (const m of list) if (m.text.toLowerCase().includes(query.toLowerCase())) hits.push({ chat, msg: m })

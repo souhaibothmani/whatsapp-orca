@@ -119,6 +119,9 @@ export type GroupInfo = {
 
 export type SearchHit = { chat: string; msg: Msg }
 
+/** Where a notification's click goes (src/notify.ts `Target`). */
+export type NoteTarget = { [key: string]: string | number | boolean | null }
+
 declare module 'orca' {
   interface PluginRequests {
     'accounts.list': { input: undefined; output: { accounts: Account[] } }
@@ -175,6 +178,8 @@ declare module 'orca' {
     /** `done`: the phone's sync is over, so an empty answer is final. */
     'emoji.seed': { input: { acct: string }; output: { counts: Record<string, number>; messages: number; done: boolean } }
     'search.run': { input: { acct: string; query: string }; output: { hits: SearchHit[]; names: Names } }
+    /** The chat a notification left for the panel to open (Orca's own notification), once, or null. */
+    'notify.pending': { input: undefined; output: { target: NoteTarget | null } }
   }
 
   interface PluginPanelEvents {
@@ -189,5 +194,7 @@ declare module 'orca' {
     /** The recorder stopped by itself (15 minutes, or an error); `voice.stop` still sends what it has. */
     'voice.ended': { recId: string; error: string | null }
     'stt.done': { acct: string; chat: string; id: string; text: string | null; error: string | null }
+    /** A click on a native notification: open this chat at this message. */
+    'notify.open': { target: NoteTarget }
   }
 }

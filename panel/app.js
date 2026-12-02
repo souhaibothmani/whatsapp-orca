@@ -2478,6 +2478,69 @@ orca.plugin.on('voice.ended', ({ recId, error }) => {
 })
 orca.plugin.on('stt.done', ({ acct, chat, id, text, error }) => finishStt(acct, chat, id, text, error))
 
+// ---------- notification clicks ----------
+
+/** A target that came before the accounts were known; opened once they are. */
+let waitingTarget = null
+/** The last target opened: the same click can come as an event and again as "pending". */
+let openedTarget = { key: '', at: 0 }
+
+/** Text, files or an edit in the open chat's box: a notification leaves the panel alone. */
+function writing() {
+  return S.nav.screen === 'chat' && (!!draftText().trim() || S.attach.length > 0 || !!S.editing)
+}
+
+/** Opens the chat of a notification ({ acct, chat, id }) at its message, as a search result does. */
+function openTarget(target) {
+  if (!target || typeof target.chat !== 'string') return false
+  if (!S.accounts) {
+    waitingTarget = target
+    return true
+  }
+  // A recording or a message being written is never thrown away by a notification.
+  if (S.rec || writing()) return false
+  // An account unlinked meanwhile: its chat does not open in another account.
+  if (typeof target.acct === 'string' && !S.accounts.some((a) => a.id === target.acct)) return false
+  const acct = typeof target.acct === 'string' ? target.acct : S.nav.acct
+  if (!acct) return false
+  const id = typeof target.id === 'string' ? target.id : undefined
+  const key = `${acct}/${target.chat}/${id ?? ''}`
+  const here = S.nav.screen === 'chat' && S.nav.acct === acct && S.nav.chat === target.chat
+  if (here && key === openedTarget.key && Date.now() - openedTarget.at < 60_000) return true
+  openedTarget = { key, at: Date.now() }
+  S.search = null
+  S.lightbox = null
+  S.forward = null
+  S.newChat = null
+  S.confirm = null
+  S.group = null
+  if (acct !== S.nav.acct) {
+    S.chats = null
+    go({ acct, screen: 'home', chat: null })
+    void loadChats()
+  }
+  openChat(target.chat, id)
+  return true
+}
+
+/** A notification shown by Orca leaves its chat in the worker for a minute: open it here. */
+async function openPending() {
+  // Busy (recording, forwarding, confirming): the target stays in the worker for the next time.
+  if (S.rec || S.forward || S.confirm || writing()) return false
+  const r = await request('notify.pending').catch(() => null)
+  return openTarget(r?.target ?? null)
+}
+
+orca.plugin.on('notify.open', ({ target }) => {
+  openTarget(target)
+  // The click is handled (or left alone): clear the waiting copy, so the next time the panel
+  // becomes visible it does not open the chat again.
+  void request('notify.pending').catch(() => undefined)
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void openPending()
+})
+
 // ---------- start ----------
 
 render()
@@ -2486,7 +2549,11 @@ try {
   // Emoji counts changed in another panel.
   orca.storage?.onDidChange?.(({ key }) => key === EMOJI_KEY && void loadEmojiUsage().then(() => render()))
 } catch {}
-void loadAccounts().then(() => {
+void loadAccounts().then(async () => {
   void seedEmojiUsage()
+  const waiting = waitingTarget
+  waitingTarget = null
+  if (waiting && openTarget(waiting)) return
+  if (await openPending()) return
   if (S.nav.screen === 'chat' && S.nav.chat && S.accounts?.some((a) => a.id === S.nav.acct)) openChat(S.nav.chat)
 })

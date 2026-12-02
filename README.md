@@ -51,7 +51,28 @@ here. The phone stays the main device.
    the pointer rests on it, so Cmd+F works without a click first (never into the message box).
 5. **Notifications**: a desktop notification for each new message (at most three in ten seconds),
    except muted chats and the chat open in a visible panel, which counts as read. The panel stays
-   "offline" to WhatsApp, so the phone keeps showing its own notifications.
+   "offline" to WhatsApp, so the phone keeps showing its own notifications. See
+   [Notifications](#notifications).
+
+## Notifications
+
+Each notification shows the contact (or the group) as title, the sender for a group (else
+"WhatsApp") as subtitle, and the text. Media without text show a label: 📷 Photo, 🎥 Video,
+🎤 Voice message, 📄 Document: name, 📍 Location, 👤 Contact, Sticker; a caption follows the label.
+With more than one account linked, the account's name follows the subtitle.
+
+On a Mac, install [alerter](https://github.com/vjeantet/alerter) once:
+
+```sh
+brew install vjeantet/tap/alerter
+```
+
+Then the notifications are native, with the WhatsApp icon, and a click brings Orca to the front and
+opens the chat at that message.
+
+Without alerter (or off a Mac) Orca shows its own notification ("Group · Sender" as title). A click
+on it does not reach the plugin, but the chat waits: open the WhatsApp panel within a minute and it
+opens that chat.
 
 ## Transcription on this computer
 
@@ -113,6 +134,8 @@ keys), so every account must be linked again.
   it fills the store from the phone's history and live events.
 - `src/store.ts`, `src/auth.ts`, `src/vault.ts`: the sealed files.
 - `src/convert.ts`: WhatsApp's messages to the panel's shape.
+- `src/notes.ts`, `src/notify.ts`: what a notification says and when there is none; native
+  notifications with alerter (`notify.ts` is shared by the Orca plugins, copied as it is).
 - `src/stt.ts`, `src/stt-worker.ts`: the transcription thread (Ogg Opus decoding, Whisper).
 - `panel/`: the screens, plain DOM in Orca's sandboxed frame, coloured from the `--orca-*` theme.
   The frame has no network: files come from the worker in pieces of 600 KB, uploads go to it in
