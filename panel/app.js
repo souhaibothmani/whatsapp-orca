@@ -2235,6 +2235,9 @@ function screen() {
 function autoGrow(el) {
   el.style.height = 'auto'
   el.style.height = Math.min(el.scrollHeight, 160) + 'px'
+  // A taller message box makes the chat shorter: its last message stays in view.
+  const body = root.querySelector('[data-k="body"]')
+  if (body && S.nav.screen === 'chat' && S.chat?.stick) body.scrollTop = body.scrollHeight
 }
 
 let lastScreen = null

@@ -187542,6 +187542,8 @@ var Session = class {
   async stop() {
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);
+    if (this.syncQuiet) clearTimeout(this.syncQuiet);
+    this.syncQuiet = null;
     this.retry = null;
     const sock = this.sock;
     this.sock = null;
@@ -187555,6 +187557,8 @@ var Session = class {
     if (sock && this.status === "open") await sock.logout().catch(() => void 0);
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);
+    if (this.syncQuiet) clearTimeout(this.syncQuiet);
+    this.syncQuiet = null;
     this.sock = null;
     sock?.end(void 0);
     this.auth?.cancel();
