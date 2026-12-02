@@ -404,7 +404,8 @@ async function loadChats() {
     S.names = { ...S.names, ...r.names }
     S.me = r.me
     render()
-    wantAvatars(r.chats.slice(0, 40).map((c) => c.id))
+    // From disk after the first time: cheap even for many chats.
+    wantAvatars(r.chats.slice(0, 200).map((c) => c.id))
   } catch (e) {
     if (seq === chatsSeq) fail(e)
   }

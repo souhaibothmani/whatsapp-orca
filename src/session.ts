@@ -70,7 +70,7 @@ export class Session {
   constructor(
     readonly id: string,
     readonly dir: string,
-    private readonly key: Buffer,
+    readonly key: Buffer,
     private readonly log: (m: string) => void,
     private readonly hooks: SessionHooks,
     /** Link with a code typed on the phone instead of a QR. */

@@ -71,7 +71,12 @@ without a voice message. Only voice messages (Ogg Opus, what WhatsApp records) c
   - macOS: `~/Library/Application Support/whatsapp-orca/`
   - Linux: `~/.local/share/whatsapp-orca/`
   - Windows: `%APPDATA%\whatsapp-orca\`
-- Pictures and files you open stay in memory only (up to 200 MB in the worker, 150 MB in the panel).
+- Files once downloaded (pictures, stickers, voices, videos, documents): sealed files in the
+  account's `media/` folder, up to 1 GB per account (the least used go first past that). Opening a
+  chat again shows them without a download. They also stay in memory while used (up to 200 MB in
+  the worker, 150 MB in the panel).
+- Profile pictures: one sealed file per account. They show at once from it; a picture is asked
+  again in the background after 3 days ("no picture" after 1 day).
 
 Unlinking an account (switcher → bin) removes the device from the phone and deletes its files.
 When the account is not connected at that moment, the files go but the phone still lists the

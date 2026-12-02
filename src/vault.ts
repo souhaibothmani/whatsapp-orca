@@ -21,18 +21,22 @@ export function newKey(): string {
   return randomBytes(32).toString('base64')
 }
 
-export function seal(key: Buffer, text: string): Buffer {
+export function seal(key: Buffer, text: string | Buffer): Buffer {
   const iv = randomBytes(12)
   const c = createCipheriv('aes-256-gcm', key, iv)
-  const body = Buffer.concat([c.update(text, 'utf8'), c.final()])
+  const body = Buffer.concat([typeof text === 'string' ? c.update(text, 'utf8') : c.update(text), c.final()])
   return Buffer.concat([MAGIC, iv, c.getAuthTag(), body])
 }
 
-export function open(key: Buffer, data: Buffer): string {
+export function openBytes(key: Buffer, data: Buffer): Buffer {
   if (data.length < 32 || !data.subarray(0, 4).equals(MAGIC)) throw new Error('not a sealed file')
   const d = createDecipheriv('aes-256-gcm', key, data.subarray(4, 16))
   d.setAuthTag(data.subarray(16, 32))
-  return Buffer.concat([d.update(data.subarray(32)), d.final()]).toString('utf8')
+  return Buffer.concat([d.update(data.subarray(32)), d.final()])
+}
+
+export function open(key: Buffer, data: Buffer): string {
+  return openBytes(key, data).toString('utf8')
 }
 
 /** The file's text, or null when it does not exist. A file that does not open throws. */
@@ -48,7 +52,7 @@ export async function readSealed(path: string, key: Buffer): Promise<string | nu
 }
 
 /** Writes through a temporary file and a rename, so a crash leaves the old file or the new one. */
-export async function writeSealed(path: string, key: Buffer, text: string): Promise<void> {
+export async function writeSealed(path: string, key: Buffer, text: string | Buffer): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`
   try {

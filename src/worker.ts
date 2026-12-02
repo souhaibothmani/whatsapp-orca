@@ -12,6 +12,7 @@ import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } fr
 import { Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
+import { AvatarDisk, MediaDisk } from './cache.ts'
 import { isSilent, parseWav, record } from './voice.ts'
 import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
@@ -23,6 +24,11 @@ export const PART_BYTES = 600 * 1024
 /** The panel's save dialog takes up to 64 MiB. */
 export const MEDIA_MAX = 64 * 1024 * 1024
 const MEDIA_CACHE = 200 * 1024 * 1024
+/** Downloaded files kept on disk per account; the least used go past this. */
+const MEDIA_DISK = 1024 * 1024 * 1024
+/** A profile picture is asked again after 3 days; "no picture" after 1 day. */
+const AVATAR_FRESH = 3 * 86_400_000
+const AVATAR_NONE_FRESH = 86_400_000
 /** Event payloads stay well under Orca's 256 KiB. */
 const EVENT_BYTES = 200 * 1024
 /** A panel renews its focus every 60 s: past this, it is gone (closed without saying so). */
@@ -255,6 +261,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function forget(acct: string): Promise<void> {
     const s = sessions.get(acct)
     sessions.delete(acct)
+    const d = disks.get(acct)
+    disks.delete(acct)
+    d?.avatars.cancel()
+    await d?.avatars.flush().catch(() => undefined)
     await s?.remove().catch((e) => log(`account files not removed: ${(e as Error).message}`))
     await editList((list) => list.filter((x) => x.id !== acct))
     await orca.secrets.delete(`key.${acct}`).catch(() => undefined)
@@ -330,6 +340,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     burst.set(acct, times)
   }
 
+  // ---------- disk caches ----------
+
+  const disks = new Map<string, { media: MediaDisk; avatars: AvatarDisk }>()
+  function diskOf(s: Session) {
+    let d = disks.get(s.id)
+    if (!d) {
+      d = { media: new MediaDisk(join(s.dir, 'media'), s.key, MEDIA_DISK, log), avatars: new AvatarDisk(join(s.dir, 'avatars.enc'), s.key, log) }
+      disks.set(s.id, d)
+    }
+    return d
+  }
+
   // ---------- media ----------
 
   const media = new Map<string, { buf: Buffer; mime: string; at: number }>()
@@ -338,6 +360,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     const m = media.get(k)
     if (m) mediaBytes -= m.buf.length
     media.delete(k)
+  }
+  /** Keeps a file in memory too, the least used out past MEDIA_CACHE. */
+  function remember(k: string, entry: { buf: Buffer; mime: string; at: number }) {
+    media.set(k, entry)
+    mediaBytes += entry.buf.length
+    for (const [key, v] of [...media.entries()].sort((a, b) => a[1].at - b[1].at)) {
+      if (mediaBytes <= MEDIA_CACHE) break
+      if (key !== k) {
+        mediaBytes -= v.buf.length
+        media.delete(key)
+      }
+    }
   }
   const loadingMedia = new Map<string, Promise<{ buf: Buffer; mime: string }>>()
   async function mediaOf(s: Session, chat: string, id: string): Promise<{ buf: Buffer; mime: string }> {
@@ -350,6 +384,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     let p = loadingMedia.get(k)
     if (!p) {
       p = (async () => {
+        const disk = diskOf(s).media
+        const kept = await disk.get(`${chat}/${id}`)
+        if (kept) {
+          const entry = { ...kept, at: Date.now() }
+          remember(k, entry)
+          return entry
+        }
         const m = await s.keyOf(chat, id)
         const msg = s.msg(chat, m)
         if (isViewOnce(m.message)) bad('A "view once" message opens only on the phone')
@@ -358,15 +399,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         const buf = await s.download(m)
         if (buf.length > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 64 MB).'), { code: 'invalid_params' })
         const entry = { buf, mime: msg.media.mime, at: Date.now() }
-        media.set(k, entry)
-        mediaBytes += buf.length
-        for (const [key, v] of [...media.entries()].sort((a, b) => a[1].at - b[1].at)) {
-          if (mediaBytes <= MEDIA_CACHE) break
-          if (key !== k) {
-            mediaBytes -= v.buf.length
-            media.delete(key)
-          }
-        }
+        // Kept on disk too: the next start opens it without a download.
+        await disk.put(`${chat}/${id}`, buf, msg.media.mime).catch((e) => log(`file not cached: ${(e as Error).message}`))
+        remember(k, entry)
         return entry
       })().finally(() => loadingMedia.delete(k))
       loadingMedia.set(k, p)
@@ -811,38 +846,62 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ...g, names: names(s, [g.owner, ...g.participants.map((p) => p.id)]) }
   })
 
-  const avatars = new Map<string, { data: string | null; at: number }>()
-  const AVATAR_TTL = 6 * 3600_000
+  /** Last reason a profile picture failed, logged at most once a minute (they are many). */
+  let avatarLogAt = 0
+  async function fetchAvatar(s: Session, jid: string): Promise<string | null | undefined> {
+    try {
+      const url = await s.avatar(jid)
+      if (!url) return null
+      if (new URL(url).protocol !== 'https:') return null
+      const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+      const type = res.headers.get('content-type') ?? ''
+      if (!res.ok || !type.startsWith('image/')) throw new Error(`picture download: ${res.status} ${type}`)
+      const buf = Buffer.from(await res.arrayBuffer())
+      if (buf.length >= 30_000) return null
+      return `data:${type.split(';')[0]};base64,${buf.toString('base64')}`
+    } catch (e) {
+      if (Date.now() - avatarLogAt > 60_000) {
+        avatarLogAt = Date.now()
+        log(`profile picture not loaded (${jid.split('@')[1]}): ${(e as Error).message}`)
+      }
+      // Unknown: not kept, asked again next time.
+      return undefined
+    }
+  }
+  const refreshing = new Set<string>()
   orca.panels.handle('avatars.get', async ({ acct, ids }) => {
     const s = session(acct)
+    const disk = diskOf(s).avatars
     const list = Array.isArray(ids) ? ids.filter(isJid).slice(0, 30) : []
     const out: Record<string, string | null> = {}
+    const ask: string[] = []
+    for (const jid of list) {
+      const hit = await disk.get(jid)
+      if (hit) {
+        // Shown at once from disk; an old one is refreshed in the background for next time.
+        out[jid] = hit.d
+        const fresh = hit.d ? AVATAR_FRESH : AVATAR_NONE_FRESH
+        if (Date.now() - hit.at > fresh && !refreshing.has(`${s.id}/${jid}`) && s.status === 'open') {
+          refreshing.add(`${s.id}/${jid}`)
+          void fetchAvatar(s, jid)
+            .then(async (d) => {
+              if (d !== undefined) await disk.set(jid, d)
+            })
+            .finally(() => refreshing.delete(`${s.id}/${jid}`))
+        }
+      } else ask.push(jid)
+    }
     let i = 0
     const work = async () => {
-      while (i < list.length) {
-        const jid = list[i++]
-        const k = `${s.id}/${jid}`
-        const hit = avatars.get(k)
-        if (hit && Date.now() - hit.at < AVATAR_TTL) {
-          out[jid] = hit.data
+      while (i < ask.length) {
+        const jid = ask[i++]
+        if (s.status !== 'open') {
+          out[jid] = null
           continue
         }
-        let data: string | null = null
-        try {
-          const url = await s.avatar(jid)
-          if (url && new URL(url).protocol === 'https:') {
-            const res = await fetch(url)
-            const type = res.headers.get('content-type') ?? ''
-            if (res.ok && type.startsWith('image/')) {
-              const buf = Buffer.from(await res.arrayBuffer())
-              if (buf.length < 30_000) data = `data:${type.split(';')[0]};base64,${buf.toString('base64')}`
-            }
-          }
-        } catch {
-          // no picture, or not visible to this account
-        }
-        if (s.status === 'open') avatars.set(k, { data, at: Date.now() })
-        out[jid] = data
+        const d = await fetchAvatar(s, jid)
+        if (d !== undefined) await disk.set(jid, d)
+        out[jid] = d ?? null
       }
     }
     await Promise.all([work(), work(), work()])
@@ -881,6 +940,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await recording?.rec.cancel().catch(() => undefined)
     recording = null
     await Promise.all([...sessions.values()].map((s) => s.stop().catch(() => undefined)))
+    await Promise.all([...disks.values()].map((d) => d.avatars.flush().catch(() => undefined)))
     await transcriber.stop()
   }
 

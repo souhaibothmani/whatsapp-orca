@@ -13444,13 +13444,13 @@ var init_FileTokenizer = __esm({
         const flags = options?.regularFileOnly ? constants.O_RDONLY | constants.O_NONBLOCK : "r";
         const fileHandle = await fs.open(sourceFilePath, flags);
         try {
-          const stat = await fileHandle.stat();
-          if (options?.regularFileOnly && !stat.isFile()) {
+          const stat2 = await fileHandle.stat();
+          if (options?.regularFileOnly && !stat2.isFile()) {
             throw new NotRegularFileError(sourceFilePath);
           }
           return new _FileTokenizer(fileHandle, {
             ...options,
-            fileInfo: { ...options?.fileInfo, path: sourceFilePath, size: stat.size }
+            fileInfo: { ...options?.fileInfo, path: sourceFilePath, size: stat2.size }
           });
         } catch (error) {
           await fileHandle.close();
@@ -13541,9 +13541,9 @@ async function fromStream2(stream, options) {
   const rst = fromStream(stream, options);
   try {
     if (stream.path) {
-      const stat = await fsStat(stream.path);
+      const stat2 = await fsStat(stream.path);
       rst.fileInfo.path = stream.path;
-      rst.fileInfo.size = stat.size;
+      rst.fileInfo.size = stat2.size;
     }
     return rst;
   } catch (error) {
@@ -29241,7 +29241,7 @@ var require_thread_stream = __commonJS({
     var { version: version2 } = require_package();
     var { EventEmitter: EventEmitter4 } = __require("events");
     var { Worker: Worker3 } = __require("worker_threads");
-    var { join: join9 } = __require("path");
+    var { join: join10 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait2();
     var {
@@ -29284,7 +29284,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join9(__dirname, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join10(__dirname, "lib", "worker.js");
       const worker = new Worker3(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -29687,7 +29687,7 @@ var require_transport = __commonJS({
     "use strict";
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join9, isAbsolute, sep } = __require("node:path");
+    var { join: join10, isAbsolute, sep } = __require("node:path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -29750,7 +29750,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join9(__dirname, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join10(__dirname, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -29768,7 +29768,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline2) {
-        target = bundlerOverrides["pino-worker"] || join9(__dirname, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join10(__dirname, "worker.js");
         options.pipelines = [pipeline2.map((dest) => {
           return {
             ...dest,
@@ -29790,7 +29790,7 @@ var require_transport = __commonJS({
           return origin;
         }
         if (origin === "pino/file") {
-          return join9(__dirname, "..", "file.js");
+          return join10(__dirname, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -30779,7 +30779,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join9 = ",";
+            let join10 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -30793,7 +30793,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join9 = `,
+                join10 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -30801,13 +30801,13 @@ ${indentation}`;
               for (; i < maximumValuesToStringify - 1; i++) {
                 const tmp2 = stringifyFnReplacer(String(i), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join9;
+                res += join10;
               }
               const tmp = stringifyFnReplacer(String(i), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join9}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join10}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -30828,7 +30828,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join9 = `,
+              join10 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -30842,13 +30842,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join9;
+                separator = join10;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join9;
+              separator = join10;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -30889,7 +30889,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join9 = ",";
+            let join10 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -30902,7 +30902,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join9 = `,
+                join10 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -30910,13 +30910,13 @@ ${indentation}`;
               for (; i < maximumValuesToStringify - 1; i++) {
                 const tmp2 = stringifyArrayReplacer(String(i), value[i], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join9;
+                res += join10;
               }
               const tmp = stringifyArrayReplacer(String(i), value[i], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join9}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join10}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -30929,7 +30929,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join9 = `,
+              join10 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -30938,7 +30938,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join9;
+                separator = join10;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -30996,20 +30996,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join10 = `,
+              const join11 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i = 0;
               for (; i < maximumValuesToStringify - 1; i++) {
                 const tmp2 = stringifyIndent(String(i), value[i], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join10;
+                res2 += join11;
               }
               const tmp = stringifyIndent(String(i), value[i], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join10}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join11}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -31025,16 +31025,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join9 = `,
+            const join10 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join9, maximumBreadth);
+              res += stringifyTypedArray(value, join10, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join9;
+              separator = join10;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -31045,13 +31045,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join9;
+                separator = join10;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join9;
+              separator = join10;
             }
             if (separator !== "") {
               res = `
@@ -75817,8 +75817,8 @@ var require_opusscript = __commonJS({
 // src/worker.ts
 var import_qrcode = __toESM(require_lib(), 1);
 import { randomBytes as randomBytes10 } from "node:crypto";
-import { join as join8 } from "node:path";
-import { rm as rm5 } from "node:fs/promises";
+import { join as join9 } from "node:path";
+import { rm as rm6 } from "node:fs/promises";
 import { Worker as Worker2 } from "node:worker_threads";
 
 // node_modules/baileys/WAProto/index.js
@@ -186998,14 +186998,17 @@ function newKey() {
 function seal(key, text) {
   const iv = randomBytes9(12);
   const c3 = createCipheriv3("aes-256-gcm", key, iv);
-  const body = Buffer.concat([c3.update(text, "utf8"), c3.final()]);
+  const body = Buffer.concat([typeof text === "string" ? c3.update(text, "utf8") : c3.update(text), c3.final()]);
   return Buffer.concat([MAGIC, iv, c3.getAuthTag(), body]);
 }
-function open(key, data) {
+function openBytes(key, data) {
   if (data.length < 32 || !data.subarray(0, 4).equals(MAGIC)) throw new Error("not a sealed file");
   const d = createDecipheriv3("aes-256-gcm", key, data.subarray(4, 16));
   d.setAuthTag(data.subarray(16, 32));
-  return Buffer.concat([d.update(data.subarray(32)), d.final()]).toString("utf8");
+  return Buffer.concat([d.update(data.subarray(32)), d.final()]);
+}
+function open(key, data) {
+  return openBytes(key, data).toString("utf8");
 }
 async function readSealed(path, key) {
   let data;
@@ -187952,11 +187955,116 @@ var Transcriber = class {
   }
 };
 
+// src/cache.ts
+import { readdir, readFile as readFile3, rm as rm4, stat, utimes } from "node:fs/promises";
+import { join as join7 } from "node:path";
+var MediaDisk = class {
+  constructor(dir, key, maxBytes, log) {
+    this.dir = dir;
+    this.key = key;
+    this.maxBytes = maxBytes;
+    this.log = log;
+  }
+  trimming = null;
+  sinceTrim = 0;
+  path(id) {
+    return join7(this.dir, `${fileName(id)}.enc`);
+  }
+  async get(id) {
+    const p = this.path(id);
+    let raw;
+    try {
+      raw = await readFile3(p);
+    } catch {
+      return null;
+    }
+    try {
+      const plain = openBytes(this.key, raw);
+      const n = plain.readUInt16BE(0);
+      const now = /* @__PURE__ */ new Date();
+      await utimes(p, now, now).catch(() => void 0);
+      return { mime: plain.subarray(2, 2 + n).toString("utf8"), buf: plain.subarray(2 + n) };
+    } catch (e) {
+      this.log(`cached file not read: ${e.message}`);
+      await rm4(p, { force: true }).catch(() => void 0);
+      return null;
+    }
+  }
+  async put(id, buf, mime) {
+    if (buf.length > this.maxBytes / 4) return;
+    const m2 = Buffer.from(mime.slice(0, 200), "utf8");
+    const head = Buffer.alloc(2);
+    head.writeUInt16BE(m2.length);
+    await writeSealed(this.path(id), this.key, Buffer.concat([head, m2, buf]));
+    this.sinceTrim += buf.length;
+    if (this.sinceTrim > this.maxBytes / 20) {
+      this.sinceTrim = 0;
+      this.trimming ??= this.trim().finally(() => this.trimming = null);
+    }
+  }
+  async trim() {
+    let names;
+    try {
+      names = (await readdir(this.dir)).filter((n) => n.endsWith(".enc"));
+    } catch {
+      return;
+    }
+    const files = (await Promise.all(
+      names.map(async (n) => {
+        const s = await stat(join7(this.dir, n)).catch(() => null);
+        return s ? { n, size: s.size, at: s.mtimeMs } : null;
+      })
+    )).filter((f) => !!f);
+    let total = files.reduce((a, f) => a + f.size, 0);
+    for (const f of files.sort((a, b) => a.at - b.at)) {
+      if (total <= this.maxBytes * 0.9) break;
+      await rm4(join7(this.dir, f.n), { force: true }).catch(() => void 0);
+      total -= f.size;
+    }
+  }
+};
+var AvatarDisk = class {
+  constructor(path, key, log) {
+    this.path = path;
+    this.key = key;
+    this.writer = new Debounced(
+      async () => writeSealed(this.path, this.key, JSON.stringify(Object.fromEntries(this.map ?? []))),
+      5e3,
+      (e) => log(`profile pictures not saved: ${e.message}`)
+    );
+  }
+  map = null;
+  loading = null;
+  writer;
+  load() {
+    if (this.map) return Promise.resolve(this.map);
+    this.loading ??= readSealed(this.path, this.key).catch(() => null).then((text) => {
+      this.map = new Map(Object.entries(text ? JSON.parse(text) : {}));
+      return this.map;
+    });
+    return this.loading;
+  }
+  async get(jid) {
+    return (await this.load()).get(jid);
+  }
+  async set(jid, d) {
+    ;
+    (await this.load()).set(jid, { d, at: Date.now() });
+    this.writer.mark();
+  }
+  flush() {
+    return this.writer.flush();
+  }
+  cancel() {
+    this.writer.cancel();
+  }
+};
+
 // src/voice.ts
 var import_opusscript = __toESM(require_opusscript(), 1);
 import { spawn } from "node:child_process";
-import { mkdir as mkdir4, readFile as readFile3, rm as rm4, writeFile as writeFile3 } from "node:fs/promises";
-import { join as join7 } from "node:path";
+import { mkdir as mkdir4, readFile as readFile4, rm as rm5, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join8 } from "node:path";
 var RATE = 48e3;
 var FRAME = 960;
 var BARS = 64;
@@ -188119,9 +188227,9 @@ function run(argv) {
 async function record(dir, id, level, ended) {
   if (process.platform !== "darwin") throw Object.assign(new Error("Recording voice messages works on macOS only."), { code: "unavailable" });
   await mkdir4(dir, { recursive: true, mode: 448 });
-  const wav = join7(dir, `${id}.wav`);
-  const stopFile = join7(dir, `${id}.stop`);
-  await rm4(stopFile, { force: true });
+  const wav = join8(dir, `${id}.wav`);
+  const stopFile = join8(dir, `${id}.stop`);
+  await rm5(stopFile, { force: true });
   const child = spawn("osascript", ["-l", "JavaScript", "-e", RECORDER, wav, stopFile, "900"], { stdio: ["ignore", "pipe", "pipe"] });
   await new Promise((resolve, reject) => {
     child.once("spawn", resolve);
@@ -188151,7 +188259,7 @@ async function record(dir, id, level, ended) {
     const killer = setTimeout(() => child.kill("SIGKILL"), 5e3);
     const e = await done;
     clearTimeout(killer);
-    await rm4(stopFile, { force: true });
+    await rm5(stopFile, { force: true });
     return e;
   };
   return {
@@ -188160,14 +188268,14 @@ async function record(dir, id, level, ended) {
       const e = await finish();
       try {
         if (e) throw new Error(e);
-        return await readFile3(wav);
+        return await readFile4(wav);
       } finally {
-        await rm4(wav, { force: true });
+        await rm5(wav, { force: true });
       }
     },
     async cancel() {
       await finish();
-      await rm4(wav, { force: true });
+      await rm5(wav, { force: true });
     }
   };
 }
@@ -188177,6 +188285,9 @@ var LIST_KEY = "accounts";
 var PART_BYTES = 600 * 1024;
 var MEDIA_MAX = 64 * 1024 * 1024;
 var MEDIA_CACHE = 200 * 1024 * 1024;
+var MEDIA_DISK = 1024 * 1024 * 1024;
+var AVATAR_FRESH = 3 * 864e5;
+var AVATAR_NONE_FRESH = 864e5;
 var EVENT_BYTES = 200 * 1024;
 var FOCUS_MS = 9e4;
 var ANSWER_BYTES = 900 * 1024;
@@ -188338,7 +188449,7 @@ ${chat}`;
         log(`account ${s.id}: no key found, it needs a new link`);
         continue;
       }
-      const session2 = new Session(s.id, join8(root, "accounts", s.id), Buffer.from(key, "base64"), log, hooks(s.id));
+      const session2 = new Session(s.id, join9(root, "accounts", s.id), Buffer.from(key, "base64"), log, hooks(s.id));
       sessions.set(s.id, session2);
       session2.start().catch((e) => log(`account ${s.id} did not start: ${e.message}`));
     }
@@ -188375,6 +188486,10 @@ ${chat}`;
   async function forget(acct) {
     const s = sessions.get(acct);
     sessions.delete(acct);
+    const d = disks.get(acct);
+    disks.delete(acct);
+    d?.avatars.cancel();
+    await d?.avatars.flush().catch(() => void 0);
     await s?.remove().catch((e) => log(`account files not removed: ${e.message}`));
     await editList((list) => list.filter((x2) => x2.id !== acct));
     await orca.secrets.delete(`key.${acct}`).catch(() => void 0);
@@ -188441,12 +188556,32 @@ ${chat}`;
     }
     burst.set(acct, times);
   }
+  const disks = /* @__PURE__ */ new Map();
+  function diskOf(s) {
+    let d = disks.get(s.id);
+    if (!d) {
+      d = { media: new MediaDisk(join9(s.dir, "media"), s.key, MEDIA_DISK, log), avatars: new AvatarDisk(join9(s.dir, "avatars.enc"), s.key, log) };
+      disks.set(s.id, d);
+    }
+    return d;
+  }
   const media2 = /* @__PURE__ */ new Map();
   let mediaBytes = 0;
   function dropMedia(k2) {
     const m2 = media2.get(k2);
     if (m2) mediaBytes -= m2.buf.length;
     media2.delete(k2);
+  }
+  function remember(k2, entry) {
+    media2.set(k2, entry);
+    mediaBytes += entry.buf.length;
+    for (const [key, v] of [...media2.entries()].sort((a, b) => a[1].at - b[1].at)) {
+      if (mediaBytes <= MEDIA_CACHE) break;
+      if (key !== k2) {
+        mediaBytes -= v.buf.length;
+        media2.delete(key);
+      }
+    }
   }
   const loadingMedia = /* @__PURE__ */ new Map();
   async function mediaOf(s, chat, id) {
@@ -188459,6 +188594,13 @@ ${chat}`;
     let p = loadingMedia.get(k2);
     if (!p) {
       p = (async () => {
+        const disk = diskOf(s).media;
+        const kept = await disk.get(`${chat}/${id}`);
+        if (kept) {
+          const entry2 = { ...kept, at: Date.now() };
+          remember(k2, entry2);
+          return entry2;
+        }
         const m2 = await s.keyOf(chat, id);
         const msg = s.msg(chat, m2);
         if (isViewOnce(m2.message)) bad('A "view once" message opens only on the phone');
@@ -188467,15 +188609,8 @@ ${chat}`;
         const buf = await s.download(m2);
         if (buf.length > MEDIA_MAX) throw Object.assign(new Error("This file is too large to open here (over 64 MB)."), { code: "invalid_params" });
         const entry = { buf, mime: msg.media.mime, at: Date.now() };
-        media2.set(k2, entry);
-        mediaBytes += buf.length;
-        for (const [key, v] of [...media2.entries()].sort((a, b) => a[1].at - b[1].at)) {
-          if (mediaBytes <= MEDIA_CACHE) break;
-          if (key !== k2) {
-            mediaBytes -= v.buf.length;
-            media2.delete(key);
-          }
-        }
+        await disk.put(`${chat}/${id}`, buf, msg.media.mime).catch((e) => log(`file not cached: ${e.message}`));
+        remember(k2, entry);
         return entry;
       })().finally(() => loadingMedia.delete(k2));
       loadingMedia.set(k2, p);
@@ -188517,7 +188652,7 @@ ${chat}`;
     const linkId = randomBytes10(8).toString("hex");
     const acct = `a${randomBytes10(6).toString("hex")}`;
     const key = newKey();
-    const s = new Session(acct, join8(root, "accounts", acct), Buffer.from(key, "base64"), log, hooks(acct, linkId), phone);
+    const s = new Session(acct, join9(root, "accounts", acct), Buffer.from(key, "base64"), log, hooks(acct, linkId), phone);
     links.set(linkId, { session: s, key, done: false });
     s.start().catch((e) => {
       links.delete(linkId);
@@ -188721,7 +188856,7 @@ ${chat}`;
     voiceChain = run.catch(() => void 0);
     return run;
   }
-  void rm5(join8(root, "tmp"), { recursive: true, force: true }).catch(() => void 0);
+  void rm6(join9(root, "tmp"), { recursive: true, force: true }).catch(() => void 0);
   function encodeInThread(samples, rate) {
     return new Promise((resolve, reject) => {
       const w = new Worker2(new URL("./voice-worker.mjs", import.meta.url));
@@ -188752,7 +188887,7 @@ ${chat}`;
       let lastLevel = 0;
       const started = Date.now();
       const rec = await record(
-        join8(root, "tmp"),
+        join9(root, "tmp"),
         recId,
         (level) => {
           if (Date.now() - lastLevel < 200) return;
@@ -188847,37 +188982,57 @@ ${chat}`;
     const g = await s.group(chat);
     return { ...g, names: names(s, [g.owner, ...g.participants.map((p) => p.id)]) };
   });
-  const avatars = /* @__PURE__ */ new Map();
-  const AVATAR_TTL = 6 * 36e5;
+  let avatarLogAt = 0;
+  async function fetchAvatar(s, jid) {
+    try {
+      const url = await s.avatar(jid);
+      if (!url) return null;
+      if (new URL(url).protocol !== "https:") return null;
+      const res = await fetch(url, { signal: AbortSignal.timeout(15e3) });
+      const type = res.headers.get("content-type") ?? "";
+      if (!res.ok || !type.startsWith("image/")) throw new Error(`picture download: ${res.status} ${type}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length >= 3e4) return null;
+      return `data:${type.split(";")[0]};base64,${buf.toString("base64")}`;
+    } catch (e) {
+      if (Date.now() - avatarLogAt > 6e4) {
+        avatarLogAt = Date.now();
+        log(`profile picture not loaded (${jid.split("@")[1]}): ${e.message}`);
+      }
+      return void 0;
+    }
+  }
+  const refreshing = /* @__PURE__ */ new Set();
   orca.panels.handle("avatars.get", async ({ acct, ids }) => {
     const s = session(acct);
+    const disk = diskOf(s).avatars;
     const list = Array.isArray(ids) ? ids.filter(isJid).slice(0, 30) : [];
     const out = {};
+    const ask = [];
+    for (const jid of list) {
+      const hit = await disk.get(jid);
+      if (hit) {
+        out[jid] = hit.d;
+        const fresh = hit.d ? AVATAR_FRESH : AVATAR_NONE_FRESH;
+        if (Date.now() - hit.at > fresh && !refreshing.has(`${s.id}/${jid}`) && s.status === "open") {
+          refreshing.add(`${s.id}/${jid}`);
+          void fetchAvatar(s, jid).then(async (d) => {
+            if (d !== void 0) await disk.set(jid, d);
+          }).finally(() => refreshing.delete(`${s.id}/${jid}`));
+        }
+      } else ask.push(jid);
+    }
     let i = 0;
     const work = async () => {
-      while (i < list.length) {
-        const jid = list[i++];
-        const k2 = `${s.id}/${jid}`;
-        const hit = avatars.get(k2);
-        if (hit && Date.now() - hit.at < AVATAR_TTL) {
-          out[jid] = hit.data;
+      while (i < ask.length) {
+        const jid = ask[i++];
+        if (s.status !== "open") {
+          out[jid] = null;
           continue;
         }
-        let data = null;
-        try {
-          const url = await s.avatar(jid);
-          if (url && new URL(url).protocol === "https:") {
-            const res = await fetch(url);
-            const type = res.headers.get("content-type") ?? "";
-            if (res.ok && type.startsWith("image/")) {
-              const buf = Buffer.from(await res.arrayBuffer());
-              if (buf.length < 3e4) data = `data:${type.split(";")[0]};base64,${buf.toString("base64")}`;
-            }
-          }
-        } catch {
-        }
-        if (s.status === "open") avatars.set(k2, { data, at: Date.now() });
-        out[jid] = data;
+        const d = await fetchAvatar(s, jid);
+        if (d !== void 0) await disk.set(jid, d);
+        out[jid] = d ?? null;
       }
     };
     await Promise.all([work(), work(), work()]);
@@ -188912,6 +189067,7 @@ ${msg.transcript ?? ""}`.toLowerCase();
     await recording?.rec.cancel().catch(() => void 0);
     recording = null;
     await Promise.all([...sessions.values()].map((s) => s.stop().catch(() => void 0)));
+    await Promise.all([...disks.values()].map((d) => d.avatars.flush().catch(() => void 0)));
     await transcriber.stop();
   };
   void startAll();
