@@ -14,6 +14,10 @@ const { linkId } = await f.request('link.start', {})
 const u = await got
 console.log('QR', u.qr.size, 'x', u.qr.size, 'linkId', linkId === u.linkId)
 await f.request('link.cancel', { linkId })
+// The bundled voice encoder (plain JS Opus) works outside the build folder.
+const tone = Float32Array.from({ length: 48000 }, (_, i) => Math.sin(i / 10) * 0.3)
+const voice = mod.encodeVoice(tone, 48000)
+console.log('voice', voice.audio.toString('ascii', 0, 4), voice.seconds, 's', voice.waveform.length, 'bars')
 await mod.deactivate()
 console.log('logs', f.logs)
 process.exit(0)

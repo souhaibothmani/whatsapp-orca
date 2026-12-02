@@ -11,6 +11,7 @@
     "@huggingface/transformers": "4.3.2",
     "baileys": "7.0.0",
     "ogg-opus-decoder": "1.7.5",
+    "opusscript": "0.0.8",
     "qrcode": "1.5.4"
   },
   "devDependencies": {

@@ -169,7 +169,11 @@ const S = {
   scroll: null,
   newChat: null,
   forward: null,
-  toast: null
+  toast: null,
+  /** The box has text (the send button shows instead of the microphone). */
+  typed: false,
+  /** A voice recording: { recId, started, levels, error, sending }. */
+  rec: null
 }
 
 /**
@@ -198,6 +202,8 @@ function go(nav) {
     for (const p of players.values()) p.audio.pause()
   }
   if (S.nav.acct !== acctBefore) players.clear()
+  // A recording belongs to its chat: leaving it throws the recording away.
+  if (S.rec && (S.nav.screen !== 'chat' || S.nav.chat !== S.rec.chat)) void stopVoice(false)
   if (`${S.nav.acct}/${S.nav.chat}` !== before) {
     if (S.chat) S.drafts.set(S.chat.id, draftText())
     S.replyTo = null
@@ -598,6 +604,8 @@ function openChat(id, at) {
   render()
   const box = root.querySelector('[data-k="composer"]')
   if (box && d) box.value = d
+  S.typed = !!d
+  if (d) render()
   if (!at) box?.focus({ preventScroll: true })
 }
 
@@ -1308,6 +1316,7 @@ function startEdit(m) {
   const box = root.querySelector('[data-k="composer"]')
   if (box) {
     box.value = m.text
+    S.typed = true
     box.focus()
     autoGrow(box)
   }
@@ -1526,9 +1535,10 @@ function composer(row) {
     bar,
     files,
     picker,
+    S.rec ? recordBar() : null,
     h(
       'div',
-      { class: 'compose' },
+      { class: `compose${S.rec ? ' hidden' : ''}` },
       iconButton('smile', 'Emoji', (e) => (e.stopPropagation(), (S.emojiFor = S.emojiFor === 'composer' ? null : 'composer'), (S.emojiQuery = ''), render())),
       S.editing ? null : iconButton('clip', 'Attach files', () => root.querySelector('[data-k="file-input"]')?.click()),
       h('input', { type: 'file', multiple: true, hidden: true, key: 'file-input', onchange: (e) => (addFiles([...e.target.files]), (e.target.value = '')) }),
@@ -1539,7 +1549,15 @@ function composer(row) {
         rows: 1,
         placeholder: a?.status === 'open' ? 'Type a message' : 'Waiting for WhatsApp…',
         'aria-label': 'Message',
-        oninput: (e) => (autoGrow(e.target), checkMention(e.target)),
+        oninput: (e) => {
+          autoGrow(e.target)
+          checkMention(e.target)
+          // Empty box: the microphone; text: the send button (as in WhatsApp).
+          if (!e.target.value !== !S.typed) {
+            S.typed = !!e.target.value
+            render()
+          }
+        },
         onkeydown: composerKey,
         onpaste: (e) => {
           const files = [...(e.clipboardData?.files ?? [])]
@@ -1549,7 +1567,9 @@ function composer(row) {
           }
         }
       }),
-      iconButton('send', S.editing ? 'Save' : 'Send', send, { cls: 'send', disabled: S.sending })
+      !S.typed && !S.attach.length && !S.editing && !S.sending
+        ? iconButton('mic', 'Record a voice message', () => void startVoice(), { cls: 'send', key: 'mic' })
+        : iconButton('send', S.editing ? 'Save' : 'Send', send, { cls: 'send', disabled: S.sending })
     ),
     S.emojiFor === 'composer' ? emojiPicker((em) => insertAtCaret(em)) : null
   )
@@ -1559,6 +1579,7 @@ function cancelEdit() {
   S.editing = null
   const box = root.querySelector('[data-k="composer"]')
   if (box) box.value = S.drafts.get(S.chat.id) ?? ''
+  S.typed = !!box?.value
   render()
 }
 
@@ -1571,6 +1592,10 @@ function insertAtCaret(text) {
     box.setRangeText(text, s, box.selectionEnd, 'end')
   }
   autoGrow(box)
+  if (!S.typed && box.value) {
+    S.typed = true
+    render()
+  }
 }
 
 function composerKey(e) {
@@ -1787,6 +1812,7 @@ async function send() {
       m.edited = true
       S.editing = null
       box.value = S.drafts.get(chat.id) ?? ''
+      S.typed = !!box.value
     } catch (e) {
       S.error = e.message
     } finally {
@@ -1814,6 +1840,7 @@ async function send() {
       chat.messages = merge(chat.messages, [sent])
     }
     box.value = ''
+    S.typed = false
     autoGrow(box)
     S.drafts.delete(chat.id)
     S.replyTo = null
@@ -1827,6 +1854,97 @@ async function send() {
     render()
     box.focus({ preventScroll: true })
   }
+}
+
+// ---------- voice messages ----------
+
+let recTimer = null
+
+async function startVoice() {
+  if (S.rec) return
+  const chat = S.chat
+  S.rec = { recId: null, started: Date.now(), levels: [], error: null, sending: false, chat: chat.id }
+  render()
+  try {
+    const { recId } = await request('voice.start', { acct: S.nav.acct, chat: chat.id })
+    if (!S.rec || S.chat !== chat) return void request('voice.stop', { recId, send: false }).catch(() => undefined)
+    S.rec.recId = recId
+    S.rec.started = Date.now()
+    clearInterval(recTimer)
+    recTimer = setInterval(paintRec, 250)
+    render()
+  } catch (e) {
+    S.rec = null
+    fail(e)
+  }
+}
+
+/** Ends the recording: sends it, or throws it away. */
+async function stopVoice(send) {
+  const r = S.rec
+  if (!r || r.sending) return
+  clearInterval(recTimer)
+  if (!r.recId) {
+    // Still starting: the start answer sees S.rec gone and stops it.
+    S.rec = null
+    return render()
+  }
+  if (!send) {
+    S.rec = null
+    render()
+    root.querySelector('[data-k="composer"]')?.focus({ preventScroll: true })
+    await request('voice.stop', { recId: r.recId, send: false }).catch(() => undefined)
+    return
+  }
+  r.sending = true
+  render()
+  const chat = S.chat
+  const replyTo = S.replyTo?.id
+  try {
+    const { msg } = await request('voice.stop', { recId: r.recId, send: true, ...(replyTo ? { replyTo } : {}) }, LONG)
+    if (msg && S.chat === chat) {
+      chat.messages = merge(chat.messages, [msg])
+      S.replyTo = null
+      S.scroll = 'bottom'
+    }
+    S.rec = null
+  } catch (e) {
+    S.rec = null
+    S.error = e.message
+  }
+  render()
+  root.querySelector('[data-k="composer"]')?.focus({ preventScroll: true })
+}
+
+function recSeconds() {
+  return S.rec ? (Date.now() - S.rec.started) / 1000 : 0
+}
+
+/** Updates the timer and the live bars in place (no full redraw four times a second). */
+function paintRec() {
+  const el = root.querySelector('.rec-bar')
+  if (!el || !S.rec) return
+  el.querySelector('.rec-time').textContent = duration(recSeconds())
+  const bars = el.querySelectorAll('.rec-wave .bar')
+  const lv = S.rec.levels
+  bars.forEach((b, i) => {
+    const v = lv[lv.length - bars.length + i] ?? 0
+    b.style.height = `${Math.round(12 + v * 88)}%`
+  })
+}
+
+function recordBar() {
+  const r = S.rec
+  return h(
+    'div',
+    { class: 'rec-bar', role: 'group', 'aria-label': 'Voice message recording' },
+    iconButton('trash', 'Delete recording', () => void stopVoice(false), { key: 'rec-cancel', disabled: r.sending }),
+    h('span', { class: `rec-dot${r.recId && !r.sending ? ' on' : ''}`, 'aria-hidden': 'true' }),
+    h('span', { class: 'rec-time', role: 'timer' }, duration(recSeconds())),
+    h('div', { class: 'rec-wave', 'aria-hidden': 'true' }, Array.from({ length: 32 }, () => h('span', { class: 'bar on', style: 'height:12%' }))),
+    r.sending ? h('span', { class: 'muted small' }, 'Sending…') : !r.recId ? h('span', { class: 'muted small' }, 'Starting the microphone…') : null,
+    iconButton('send', 'Send voice message', () => void stopVoice(true), { cls: 'send', key: 'rec-send', disabled: !r.recId || r.sending })
+  )
 }
 
 // ---------- search ----------
@@ -2083,6 +2201,7 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (e.key === 'Escape') {
+    if (S.rec && !S.rec.sending) return void stopVoice(false)
     if (S.lightbox) return (S.lightbox = null), render()
     if (S.forward) return (S.forward = null), render()
     if (S.confirm) return (S.confirm = null), render()
@@ -2136,7 +2255,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && S.nav.screen === 'chat' && S.chat?.loaded) void loadMessages()
 })
 // A panel closing says so; the worker also forgets a focus not renewed for 90 s.
-window.addEventListener('pagehide', () => void request('chat.focus', null).catch(() => undefined))
+window.addEventListener('pagehide', () => {
+  void request('chat.focus', null).catch(() => undefined)
+  // A closing panel never leaves the microphone on.
+  if (S.rec?.recId) void request('voice.stop', { recId: S.rec.recId, send: false }).catch(() => undefined)
+})
 setInterval(() => {
   void sendFocus()
   // A worker that restarted forgot this panel: pick up what it did not post.
@@ -2193,6 +2316,21 @@ orca.plugin.on('stt.progress', ({ acct, id, stage, percent }) => {
     }
   }
   render()
+})
+orca.plugin.on('voice.level', ({ recId, level }) => {
+  if (S.rec?.recId !== recId) return
+  S.rec.levels.push(level)
+  if (S.rec.levels.length > 64) S.rec.levels.shift()
+  paintRec()
+})
+orca.plugin.on('voice.ended', ({ recId, error }) => {
+  if (S.rec?.recId !== recId) return
+  if (error) {
+    clearInterval(recTimer)
+    S.rec = null
+    S.error = /permission|microphone/i.test(error) ? `${error}. Allow Orca in System Settings → Privacy & Security → Microphone.` : `Recording stopped: ${error}`
+    render()
+  } else void stopVoice(true)
 })
 orca.plugin.on('stt.done', ({ acct, chat, id, text, error }) => finishStt(acct, chat, id, text, error))
 

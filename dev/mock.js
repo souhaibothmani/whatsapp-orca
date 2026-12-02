@@ -123,6 +123,21 @@ const handlers = {
     return msg(`m${seq++}`, ME, 0, u.input.caption, { kind: 'document', status: 'sent', media: { mime: u.input.mime, size: u.input.size, name: u.input.name, seconds: null, width: null, height: null } })
   },
   'upload.cancel': () => ({ ok: true }),
+  'voice.start': () => {
+    const recId = `r${seq++}`
+    window.__rec = recId
+    let n = 0
+    const t = setInterval(() => {
+      if (window.__rec !== recId || n++ > 30) return clearInterval(t)
+      emit('voice.level', { recId, level: (n % 5) / 5, seconds: n / 5 })
+    }, 200)
+    return { recId }
+  },
+  'voice.stop': ({ recId, send }) => {
+    window.__rec = null
+    if (!send) return { msg: null }
+    return { msg: msg(`m${seq++}`, ME, 0, '', { kind: 'voice', status: 'sent', media: { mime: 'audio/ogg; codecs=opus', size: 3000, name: null, seconds: 3, width: null, height: null } }) }
+  },
   'stt.run': ({ chat, id }) => {
     emit('stt.progress', { acct: 'a1', id, stage: 'download', percent: 40 })
     setTimeout(() => emit('stt.done', { acct: 'a1', chat, id, text: 'Quick update on the cert, I will call the vendor.', error: null }), 300)

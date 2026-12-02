@@ -33,6 +33,13 @@ here. The phone stays the main device.
      has deleted arrives without its file. "View once" messages are shown only as a line here: they
      open, and stay, on the phone.
      Arrow Up in the empty box edits your last message (within 15 minutes).
+   - **Voice messages out** (macOS): with the box empty the microphone shows where Send is, as in
+     WhatsApp. Click it to record: a red dot, the time and the live level show; the bin (or Esc)
+     throws the recording away, the arrow sends it as a real voice message (Ogg Opus with its sound
+     bars, as the phone records). Up to 15 minutes. Leaving the chat or closing the panel stops the
+     microphone. The first time macOS asks to let **Orca** use the microphone (System Settings →
+     Privacy & Security → Microphone). Orca's panel frame gets no microphone, so the plugin's worker
+     records through macOS's own `osascript` (JavaScript for Automation, AVFoundation).
    - **Send**: Enter sends, Shift+Enter adds a line. The paperclip (or paste, or drop) attaches up to
      10 files of any type, up to 64 MB each; photos and MP4 videos go as photos and videos unless
      you tick "As file". The text goes with the first file.

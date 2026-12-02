@@ -56,7 +56,10 @@ const result = await build({
   plugins: [noNative, noSharp],
   // Optional helpers of Baileys and transformers that the plugin does not use.
   external: ['jimp', 'link-preview-js', 'audio-decode', 'onnxruntime-node'],
-  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  // CommonJS parts (opusscript's emscripten loader) read require, __filename and __dirname.
+  banner: {
+    js: "import { createRequire as __cr } from 'node:module'; import { fileURLToPath as __fu } from 'node:url'; import { dirname as __dn } from 'node:path'; const require = __cr(import.meta.url); const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);"
+  },
   logLevel: 'warning',
   legalComments: 'none',
   // Not minified: readable in a review, and no mangled names that look like API keys to secret scanners.

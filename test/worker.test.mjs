@@ -204,3 +204,32 @@ test('view once: hidden, not forwardable', () => {
   assert.equal(FORWARDABLE.has('poll'), false)
   assert.equal(FORWARDABLE.has('document'), true)
 })
+
+test('voice: WAV -> Ogg Opus that decodes back, with bars and length', async () => {
+  const { parseWav, encodeVoice } = await import('../src/voice.ts')
+  const { OggOpusDecoder } = await import('ogg-opus-decoder')
+  // 2 s of a 440 Hz tone at 48 kHz, louder in the second half.
+  const rate = 48000
+  const n = rate * 2
+  const data = Buffer.alloc(n * 2)
+  for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * (i < n / 2 ? 4000 : 20000)), i * 2)
+  const head = Buffer.alloc(44)
+  head.write('RIFF'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8); head.write('fmt ', 12)
+  head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24)
+  head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(data.length, 40)
+  const wav = parseWav(Buffer.concat([head, data]))
+  assert.equal(wav.rate, 48000)
+  assert.equal(wav.samples.length, n)
+  const v = encodeVoice(wav.samples, wav.rate)
+  assert.equal(v.seconds, 2)
+  assert.equal(v.waveform.length, 64)
+  assert.ok(v.waveform[60] > v.waveform[3], 'the louder half has taller bars')
+  assert.equal(v.audio.toString('ascii', 0, 4), 'OggS')
+  const d = new OggOpusDecoder()
+  await d.ready
+  const back = await d.decodeFile(new Uint8Array(v.audio))
+  d.free()
+  assert.equal(back.errors.length, 0)
+  assert.ok(Math.abs(back.samplesDecoded - n) < 2000, `decoded ${back.samplesDecoded} of ${n}`)
+  assert.throws(() => parseWav(Buffer.from('nope')))
+})

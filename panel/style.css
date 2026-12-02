@@ -1715,3 +1715,54 @@ svg {
   padding: 10px 12px 2px;
   margin: 0;
 }
+
+/* ---------- voice recording ---------- */
+
+.compose.hidden {
+  display: none;
+}
+
+.rec-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.rec-dot.on {
+  background: var(--danger);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.rec-time {
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+}
+
+.rec-wave {
+  flex: 1;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.rec-wave .bar {
+  transition: height 0.15s;
+}

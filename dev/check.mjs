@@ -162,6 +162,27 @@ await page.waitForTimeout(400)
 const up = await page.evaluate(() => window.__uploaded)
 if (!up || up.bytes !== 100_000 || up.parts !== 3 || up.caption !== 'the notes' || up.name !== 'notes.bin') fail('upload: ' + JSON.stringify(up))
 
+// Voice: the empty box shows the microphone; recording shows the bar, Esc throws it away,
+// a second recording is sent as a voice message.
+await page.fill(compose, '')
+await page.click('[aria-label="Record a voice message"]')
+await page.waitForSelector('.rec-dot.on')
+await page.waitForTimeout(700)
+await snap('6b-recording')
+if (await page.isVisible(compose)) fail('message box shown while recording')
+await page.keyboard.press('Escape')
+await page.waitForTimeout(150)
+if ((await calls('voice.stop')).at(-1)?.send !== false) fail('Esc did not throw the recording away')
+await page.click('[aria-label="Record a voice message"]')
+await page.waitForSelector('.rec-dot.on')
+await page.click('[aria-label="Send voice message"]')
+await page.waitForTimeout(250)
+if ((await calls('voice.stop')).at(-1)?.send !== true) fail('voice not sent')
+if ((await page.locator('.msg.mine .player').count()) < 1) fail('sent voice not shown')
+await page.keyboard.type('x')
+if (!(await page.isVisible('[aria-label="Send"]'))) fail('typing did not bring back the send button')
+await page.fill(compose, '')
+
 // A new message arrives while the chat is open: it shows and the chat is read.
 const readsBefore = (await calls('chat.read')).length
 await page.evaluate(() => window.__incoming('Great, thanks!'))

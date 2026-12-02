@@ -164,6 +164,10 @@ declare module 'orca' {
     'upload.finish': { input: { uploadId: string }; output: Msg }
     'upload.cancel': { input: { uploadId: string }; output: { ok: true } }
     /** Answers the text when known; else starts the job and answers null, then `stt.done` follows. */
+    /** Starts the microphone (macOS); one recording at a time. */
+    'voice.start': { input: { acct: string; chat: string }; output: { recId: string } }
+    /** Ends a recording: `send` sends it as a voice message, else it is thrown away. */
+    'voice.stop': { input: { recId: string; send: boolean; replyTo?: string }; output: { msg: Msg | null } }
     'stt.run': { input: { acct: string; chat: string; id: string }; output: { text: string | null } }
     'group.info': { input: { acct: string; chat: string }; output: GroupInfo & { names: Names } }
     'avatars.get': { input: { acct: string; ids: string[] }; output: Record<string, string | null> }
@@ -177,6 +181,10 @@ declare module 'orca' {
     'messages.new': { acct: string; chat: string; messages: Msg[] }
     'messages.changed': { acct: string; chat: string; messages: Msg[] }
     'stt.progress': { acct: string; id: string; stage: 'download' | 'load' | 'transcribe'; percent: number | null }
+    /** The microphone level (0-1), a few times a second. */
+    'voice.level': { recId: string; level: number; seconds: number }
+    /** The recorder stopped by itself (15 minutes, or an error); `voice.stop` still sends what it has. */
+    'voice.ended': { recId: string; error: string | null }
     'stt.done': { acct: string; chat: string; id: string; text: string | null; error: string | null }
   }
 }

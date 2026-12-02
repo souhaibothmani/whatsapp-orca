@@ -10,6 +10,8 @@ import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } fr
 import { Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
+import { encodeVoice, parseWav, record } from './voice.ts'
+import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
 import { PER_CHAT } from './store.ts'
 
@@ -51,6 +53,9 @@ export function phoneLabel(jid: string): string {
   const d = userPart(jid)
   return /^\d{6,}$/.test(d) ? `+${d}` : d
 }
+
+/** For the isolated bundle check (dev/smoke.mjs): the voice encoder as bundled. */
+export { encodeVoice } from './voice.ts'
 
 let shutdown: (() => Promise<void>) | null = null
 export async function deactivate(): Promise<void> {
@@ -652,6 +657,63 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
+  /** The one recording running, if any. */
+  let recording: { rec: Recording; acct: string; chat: string; panel: string; started: number } | null = null
+  orca.panels.handle('voice.start', async ({ acct, chat }, { panel }) => {
+    const s = session(acct)
+    if (!isJid(chat)) bad('chat is required')
+    chat = s.store.canon(chat)
+    s.ready()
+    // A new recording ends one left running (another panel, or a lost stop).
+    if (recording) {
+      const old = recording
+      recording = null
+      await old.rec.cancel().catch(() => undefined)
+    }
+    const recId = randomBytes(6).toString('hex')
+    let lastLevel = 0
+    const started = Date.now()
+    const rec = await record(
+      join(root, 'tmp'),
+      recId,
+      (level) => {
+        // At most 5 a second: Orca takes 200 events in 10 s.
+        if (Date.now() - lastLevel < 200) return
+        lastLevel = Date.now()
+        orca.panels.post('voice.level', { recId, level, seconds: (Date.now() - started) / 1000 }, { panel: panel.id })
+      },
+      (error) => {
+        if (recording?.rec.id === recId) orca.panels.post('voice.ended', { recId, error }, { panel: panel.id })
+      }
+    )
+    recording = { rec, acct: s.id, chat, panel: panel.id, started }
+    return { recId }
+  })
+
+  orca.panels.handle('voice.stop', async ({ recId, send, replyTo }) => {
+    const r = recording
+    if (!r || r.rec.id !== recId) {
+      if (!send) return { msg: null }
+      bad('This recording is no longer running')
+    }
+    recording = null
+    if (!send) {
+      await r.rec.cancel()
+      return { msg: null }
+    }
+    const wav = await r.rec.stop()
+    const { samples, rate } = parseWav(wav)
+    if (samples.length < rate * 0.5) bad('Too short to send: hold on a little longer')
+    const voice = encodeVoice(samples, rate)
+    const s = session(r.acct)
+    const msg = await s.send(
+      r.chat,
+      { audio: voice.audio, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: voice.seconds, waveform: voice.waveform } as AnyMessageContent,
+      isId(replyTo) ? replyTo : undefined
+    )
+    return { msg }
+  })
+
   const sttJobs = new Set<string>()
   orca.panels.handle('stt.run', async ({ acct, chat, id }) => {
     const s = session(acct)
@@ -761,6 +823,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   shutdown = async () => {
     for (const t of timers.values()) clearTimeout(t)
     for (const l of links.values()) if (!l.done) await l.session.remove().catch(() => undefined)
+    await recording?.rec.cancel().catch(() => undefined)
+    recording = null
     await Promise.all([...sessions.values()].map((s) => s.stop().catch(() => undefined)))
     await transcriber.stop()
   }
