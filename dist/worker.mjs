@@ -189020,7 +189020,8 @@ ${chat}`;
     try {
       url = await s.avatar(jid);
     } catch (e) {
-      const status = e.output?.statusCode;
+      const data = e.data;
+      const status = typeof data === "number" ? data : Number(data) || void 0;
       const text = e.message;
       if (status === 404 || status === 401 || /item-not-found|not-authorized/.test(text)) return null;
       if (Date.now() - avatarLogAt > 6e4) {
@@ -189060,7 +189061,7 @@ ${chat}`;
         for (let job = refreshQueue.shift(); job; job = refreshQueue.shift()) {
           if (sessions.get(job.s.id) === job.s && job.s.status === "open") {
             const d = await fetchAvatar(job.s, job.jid);
-            if (d !== void 0) await diskOf(job.s).avatars.set(job.jid, d);
+            if (d !== void 0 && sessions.get(job.s.id) === job.s) await diskOf(job.s).avatars.set(job.jid, d);
           }
           refreshing.delete(`${job.s.id}/${job.jid}`);
         }

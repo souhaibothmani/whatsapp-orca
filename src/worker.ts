@@ -860,7 +860,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       url = await s.avatar(jid)
     } catch (e) {
-      const status = (e as { output?: { statusCode?: number } }).output?.statusCode
+      // Baileys puts WhatsApp's own code (401, 404, 429…) in `data`; its statusCode is always 500.
+      const data = (e as { data?: unknown }).data
+      const status = typeof data === 'number' ? data : Number(data) || undefined
       const text = (e as Error).message
       // No picture, or one this account may not see: a real answer, kept a day.
       if (status === 404 || status === 401 || /item-not-found|not-authorized/.test(text)) return null
@@ -904,7 +906,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         for (let job = refreshQueue.shift(); job; job = refreshQueue.shift()) {
           if (sessions.get(job.s.id) === job.s && job.s.status === 'open') {
             const d = await fetchAvatar(job.s, job.jid)
-            if (d !== undefined) await diskOf(job.s).avatars.set(job.jid, d)
+            // The account may be gone meanwhile: never make its folder again.
+            if (d !== undefined && sessions.get(job.s.id) === job.s) await diskOf(job.s).avatars.set(job.jid, d)
           }
           refreshing.delete(`${job.s.id}/${job.jid}`)
         }
