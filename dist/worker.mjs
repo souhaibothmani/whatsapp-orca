@@ -187583,7 +187583,7 @@ var Session = class {
   /** The chat a message belongs to, as the store keys it; learns LID -> phone on the way. */
   chatOf(key) {
     const remote = key.remoteJid ?? "";
-    const alt = key.fromMe ? void 0 : key.remoteJidAlt;
+    const alt = key.remoteJidAlt && !(key.fromMe && jidNormalizedUser(key.remoteJidAlt) === this.me) ? key.remoteJidAlt : void 0;
     if (alt && remote.endsWith("@lid") && alt.endsWith("@s.whatsapp.net")) void this.mapLid(remote, alt);
     if (key.participant && key.participantAlt) {
       const [lid, pn] = key.participant.endsWith("@lid") ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant];
@@ -187644,6 +187644,15 @@ var Session = class {
       const target = this.store.canon(to);
       await this.store.add(target, msgs);
       await this.store.remove(me, msgs.map((m2) => m2.key.id));
+      for (const m2 of msgs) {
+        const old = `${me}/${m2.key.id}`;
+        if (old in this.store.meta.transcripts) {
+          this.store.meta.transcripts[`${target}/${m2.key.id}`] = this.store.meta.transcripts[old];
+          delete this.store.meta.transcripts[old];
+        }
+      }
+      const theirName = [...msgs].reverse().find((m2) => !m2.key.fromMe && m2.pushName)?.pushName;
+      if (theirName) (this.store.meta.contacts[target] ??= {}).notify ??= theirName;
       const meta = this.store.chat(target);
       meta.t = Math.max(meta.t, ...msgs.map((m2) => num(m2.messageTimestamp)));
       await this.noteLast(target);

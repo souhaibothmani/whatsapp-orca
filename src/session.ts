@@ -336,7 +336,8 @@ export class Session {
     const remote = key.remoteJid ?? ''
     // Baileys' remoteJidAlt is the SENDER's other address: on my own messages it is my number, not
     // the chat's. Only someone else's message tells the chat's number.
-    const alt = key.fromMe ? undefined : key.remoteJidAlt
+    // (It can also be the recipient's number when the sender's is missing: kept then.)
+    const alt = key.remoteJidAlt && !(key.fromMe && jidNormalizedUser(key.remoteJidAlt) === this.me) ? key.remoteJidAlt : undefined
     if (alt && remote.endsWith('@lid') && alt.endsWith('@s.whatsapp.net')) void this.mapLid(remote, alt)
     if (key.participant && key.participantAlt) {
       const [lid, pn] = key.participant.endsWith('@lid') ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant]
@@ -402,6 +403,16 @@ export class Session {
       const target = this.store.canon(to)
       await this.store.add(target, msgs)
       await this.store.remove(me, msgs.map((m) => m.key.id!))
+      // Their transcripts follow them; the contact gets back the name its own messages carry.
+      for (const m of msgs) {
+        const old = `${me}/${m.key.id}`
+        if (old in this.store.meta.transcripts) {
+          this.store.meta.transcripts[`${target}/${m.key.id}`] = this.store.meta.transcripts[old]
+          delete this.store.meta.transcripts[old]
+        }
+      }
+      const theirName = [...msgs].reverse().find((m) => !m.key.fromMe && m.pushName)?.pushName
+      if (theirName) (this.store.meta.contacts[target] ??= {}).notify ??= theirName
       const meta = this.store.chat(target)
       meta.t = Math.max(meta.t, ...msgs.map((m) => num(m.messageTimestamp)))
       await this.noteLast(target)
