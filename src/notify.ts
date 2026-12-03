@@ -220,3 +220,47 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
     }
   }
 }
+
+// ---------- web links in Orca's own browser ----------
+
+/** Where Orca's command line is: macOS (Settings installs it), then Linux (the desktop app's shim). */
+export function orcaCliPaths(home: string | undefined): string[] {
+  return ['/usr/local/bin/orca', '/opt/homebrew/bin/orca', ...(home ? [`${home}/.config/orca/linux-orca-cli-shim/orca`] : []), '/opt/Orca/resources/bin/orca-ide']
+}
+
+/** Orca's own reason from `--json` output on stdout, else the last line of stderr. */
+export function cliError(stdout: string, stderr: string): string | null {
+  try {
+    const out = JSON.parse(stdout) as { error?: { message?: unknown } }
+    if (typeof out?.error?.message === 'string' && out.error.message) return out.error.message.slice(0, 200)
+  } catch {}
+  return stderr.trim().split('\n').pop()?.slice(0, 200) || null
+}
+
+/**
+ * Opens a web address in Orca's own browser, through Orca's command line (`orca open-url`): a
+ * plugin has no host call for it. Fails (with why) when the command is not installed or refuses.
+ */
+export async function openInOrca(url: string, paths?: string[]): Promise<void> {
+  if (!/^https?:\/\/\S+$/i.test(url) || url.length > 8000) throw new Error('Not a web address.')
+  const { execFile } = await import('node:child_process')
+  const all = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {}
+  // Without the worker's ORCA_* variables: the command talks to this machine's Orca, never to a
+  // paired server the worker may have been started for.
+  const env = Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith('ORCA_')))
+  const options = { timeout: 6_000, env } as { timeout: number }
+  let last = 'Orca’s command line is not installed (Orca: Settings, Install the orca command)'
+  for (const bin of paths ?? orcaCliPaths(all.HOME)) {
+    const error = await new Promise<{ code: unknown; message: string } | null>((done) =>
+      execFile(bin, ['open-url', '--url', url, '--json'], options, (err, stdout, stderr) =>
+        done(err ? { code: (err as { code?: unknown }).code, message: (err as { killed?: boolean }).killed ? 'Orca took too long' : (cliError(String(stdout ?? ''), String(stderr ?? '')) ?? 'Orca did not open it') } : null)
+      )
+    )
+    if (!error) return
+    // Not at this place: the next one. Anything else is Orca's own answer.
+    if (error.code === 'ENOENT') continue
+    last = error.message
+    break
+  }
+  throw new Error(last)
+}

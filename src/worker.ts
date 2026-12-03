@@ -9,7 +9,7 @@ import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
 import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, userPart } from './convert.ts'
 import { BURST_MAX, BURST_MS, createBadge, noteFor, quietReason, unreadChats } from './notes.ts'
-import { createNotifier } from './notify.ts'
+import { createNotifier, openInOrca } from './notify.ts'
 import type { Notifier, NotifierOptions } from './notify.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
 import { Session } from './session.ts'
@@ -502,6 +502,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   // ---------- handlers ----------
+
+  /** A web link in Orca's own browser (the panel asked the person where to open it). */
+  orca.panels.handle('link.orca', async ({ url }) => {
+    await openInOrca(String(url ?? ''))
+    return { ok: true as const }
+  })
 
   orca.panels.handle('accounts.list', async () => ({ accounts: await accounts() }))
 

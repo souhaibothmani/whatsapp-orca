@@ -128,6 +128,7 @@ export type NoteTarget = { [key: string]: string | number | boolean | null }
 
 declare module 'orca' {
   interface PluginRequests {
+    'link.orca': { input: { url: string }; output: { ok: true } }
     'accounts.list': { input: undefined; output: { accounts: Account[] } }
     'account.remove': { input: { id: string }; output: { ok: true } }
     'account.rename': { input: { id: string; label: string }; output: { ok: true } }

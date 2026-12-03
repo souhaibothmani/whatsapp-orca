@@ -187196,6 +187196,40 @@ function createNotifier(orca, sender, iconUrl, options = {}) {
     }
   };
 }
+function orcaCliPaths(home) {
+  return ["/usr/local/bin/orca", "/opt/homebrew/bin/orca", ...home ? [`${home}/.config/orca/linux-orca-cli-shim/orca`] : [], "/opt/Orca/resources/bin/orca-ide"];
+}
+function cliError(stdout, stderr) {
+  try {
+    const out = JSON.parse(stdout);
+    if (typeof out?.error?.message === "string" && out.error.message) return out.error.message.slice(0, 200);
+  } catch {
+  }
+  return stderr.trim().split("\n").pop()?.slice(0, 200) || null;
+}
+async function openInOrca(url, paths) {
+  if (!/^https?:\/\/\S+$/i.test(url) || url.length > 8e3) throw new Error("Not a web address.");
+  const { execFile } = await import("node:child_process");
+  const all = globalThis.process?.env ?? {};
+  const env = Object.fromEntries(Object.entries(all).filter(([k2]) => !k2.startsWith("ORCA_")));
+  const options = { timeout: 6e3, env };
+  let last = "Orca\u2019s command line is not installed (Orca: Settings, Install the orca command)";
+  for (const bin of paths ?? orcaCliPaths(all.HOME)) {
+    const error = await new Promise(
+      (done) => execFile(
+        bin,
+        ["open-url", "--url", url, "--json"],
+        options,
+        (err, stdout, stderr) => done(err ? { code: err.code, message: err.killed ? "Orca took too long" : cliError(String(stdout ?? ""), String(stderr ?? "")) ?? "Orca did not open it" } : null)
+      )
+    );
+    if (!error) return;
+    if (error.code === "ENOENT") continue;
+    last = error.message;
+    break;
+  }
+  throw new Error(last);
+}
 
 // src/session.ts
 var import_pino2 = __toESM(require_pino(), 1);
@@ -189024,6 +189058,10 @@ ${chat}`;
     }
     return { document: buf, mimetype: u.mime || "application/octet-stream", fileName: u.name, caption, ...thumb };
   }
+  orca.panels.handle("link.orca", async ({ url }) => {
+    await openInOrca(String(url ?? ""));
+    return { ok: true };
+  });
   orca.panels.handle("accounts.list", async () => ({ accounts: await accounts() }));
   orca.panels.handle("account.rename", async ({ id, label }) => {
     if (!isAcct(id) || typeof label !== "string" || !label.trim() || label.length > 60) bad("A name of 1-60 characters");

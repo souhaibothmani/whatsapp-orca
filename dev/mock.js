@@ -84,6 +84,7 @@ window.__incoming = (text) => {
   emit('messages.new', { acct: 'a1', chat: GROUP, messages: [m] })
 }
 const handlers = {
+  'link.orca': ({ url }) => ((window.__inOrca = (window.__inOrca || []).concat([url])), { ok: true }),
   'accounts.list': () => ({ accounts }),
   'account.mute': ({ id, muted }) => {
     accounts = accounts.map((a) => (a.id === id ? { ...a, muted } : a))

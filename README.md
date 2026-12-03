@@ -55,6 +55,8 @@ here. The phone stays the main device.
    "offline" to WhatsApp, so the phone keeps showing its own notifications. See
    [Notifications](#notifications).
 
+**Links** ask where to open: **Open in Orca** (Orca's own browser, through Orca's `orca` command line: on a Mac Orca installs it in /usr/local/bin from its Settings; on Linux the desktop app's own copy is used) or **Open in your browser**; tick **Always** to stop asking, Alt (Option) + click to choose again. Without the `orca` command, links open in your browser with a short note.
+
 ## Notifications
 
 Each notification shows the contact (or the group) as title, the sender for a group (else

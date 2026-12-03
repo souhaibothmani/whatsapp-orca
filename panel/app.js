@@ -1,6 +1,7 @@
 // The WhatsApp panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's worker
 // (`orca.plugin.request` / `orca.plugin.on`), which holds the WhatsApp connections.
 // Screens: Link (QR or code) -> Chats -> Chat (with group info), and Search.
+import { openLink } from './links.js'
 import {
   QUICK_REACTIONS,
   blocks,
@@ -842,9 +843,15 @@ function richText(text, mentions) {
   })
 }
 
+/** A web link: in Orca's browser or the computer's, as the person chooses (see links.js). */
 function openUrl(url) {
   const u = safeUrl(url)
-  if (u) void orca.shell?.openExternal(u)?.catch(() => undefined)
+  if (!u) return
+  openLink(u, {
+    inOrca: (x) => request('link.orca', { url: x }, { timeoutMs: 30_000 }),
+    outside: (x) => orca.shell?.openExternal(x),
+    onError: (text) => ((S.error = text), render())
+  })
 }
 
 function ticks(m) {

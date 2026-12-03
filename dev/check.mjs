@@ -102,8 +102,10 @@ if (!(await page.isVisible('.ticks.delivered'))) fail('delivered ticks')
 if (!(await calls('chat.read')).length) fail('chat not marked read')
 // The photo loads by itself.
 await page.waitForSelector('.picture:not(.blur) img')
-// A link opens outside.
+// A link asks where to open it: here, in the computer's browser.
 await page.click('.text a')
+await page.waitForSelector('.link-menu')
+await page.click('.link-menu >> text=Open in your browser')
 if (!(await page.evaluate(() => window.__opened[0]))?.startsWith('https://logs.example.com')) fail('link not opened')
 
 // Voice: play loads it, Transcribe shows progress then the text.
