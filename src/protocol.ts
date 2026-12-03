@@ -15,6 +15,8 @@ export type Account = {
   status: 'open' | 'connecting' | 'closed' | 'loggedOut'
   /** True while the phone still sends the history of the first link. */
   syncing: boolean
+  /** No desktop notifications and no status bar count for this account. */
+  muted: boolean
 }
 
 /** A QR as dark/light modules: `bits` is base64 of a bitset, row by row, `size` x `size`. */
@@ -127,6 +129,7 @@ declare module 'orca' {
     'accounts.list': { input: undefined; output: { accounts: Account[] } }
     'account.remove': { input: { id: string }; output: { ok: true } }
     'account.rename': { input: { id: string; label: string }; output: { ok: true } }
+    'account.mute': { input: { id: string; muted: boolean }; output: { ok: true } }
     'link.start': { input: { phone?: string }; output: { linkId: string } }
     'link.cancel': { input: { linkId: string }; output: { ok: true } }
     'chats.list': { input: { acct: string }; output: { chats: ChatRow[]; names: Names; me: string } }

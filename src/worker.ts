@@ -40,7 +40,7 @@ const FOCUS_MS = 90_000
 const ANSWER_BYTES = 900 * 1024
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v))
 
-type Saved = { id: string; label: string; storedIn: 'keychain' | 'storage' }
+type Saved = { id: string; label: string; storedIn: 'keychain' | 'storage'; muted?: boolean }
 
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length < 200
 /** Account ids name a folder: only the shape the worker makes. */
@@ -158,7 +158,15 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // ---------- accounts ----------
 
+  /** Muted accounts, as last read from the list (the badge counts without waiting for storage). */
+  const mutedAccts = new Set<string>()
   async function saved(): Promise<Saved[]> {
+    const list = await readSaved()
+    mutedAccts.clear()
+    for (const x of list) if (x.muted) mutedAccts.add(x.id)
+    return list
+  }
+  async function readSaved(): Promise<Saved[]> {
     const v = (await orca.storage.get(LIST_KEY).catch(() => null)) as unknown
     return Array.isArray(v) ? (v as Saved[]).filter((s) => s && isAcct(s.id)) : []
   }
@@ -194,7 +202,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         phone: x?.phone ?? '',
         name: x?.name ?? '',
         status: x?.status ?? 'closed',
-        syncing: x?.syncing ?? false
+        syncing: x?.syncing ?? false,
+        muted: !!s.muted
       }
     })
   }
@@ -214,7 +223,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   function badgeLater() {
     later('badge', 500, () => {
       let n = 0
-      for (const s of sessions.values()) n += unreadChats(Object.values(s.store.meta.chats))
+      // A muted account counts no more than a muted chat.
+      for (const s of sessions.values()) if (!mutedAccts.has(s.id)) n += unreadChats(Object.values(s.store.meta.chats))
       void badge(n)
     })
   }
@@ -364,6 +374,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const s = sessions.get(acct)
     if (!s) return
     const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, focus.values(), acct, chat, FOCUS_MS)
+    // A muted account: no notification (an open chat is still read, as below).
+    if (mutedAccts.has(acct) && quiet !== 'open') return
     if (quiet === 'muted') return
     if (quiet === 'open') {
       // Open in a visible panel: read, as WhatsApp Web does.
@@ -492,6 +504,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('account.rename', async ({ id, label }) => {
     if (!isAcct(id) || typeof label !== 'string' || !label.trim() || label.length > 60) bad('A name of 1-60 characters')
     await editList((list) => list.map((s) => (s.id === id ? { ...s, label: label.trim() } : s)))
+    postAccounts()
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('account.mute', async ({ id, muted }) => {
+    if (!isAcct(id) || typeof muted !== 'boolean') bad('id and muted are required')
+    await editList((list) => list.map((s) => (s.id === id ? { ...s, muted } : s)))
     postAccounts()
     return { ok: true as const }
   })

@@ -111,6 +111,7 @@ const ICONS = {
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
   text: '<path d="M17 6.1H3"/><path d="M21 12.1H3"/><path d="M15.1 18H3"/>',
   pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   mute: '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
@@ -501,8 +502,14 @@ function accountMenu() {
               'button',
               { class: 'menu-main', role: 'menuitem', onclick: () => ((S.chats = null), go({ acct: a.id, screen: 'home', chat: null }), loadChats()) },
               statusDot(a),
-              h('span', { class: 'menu-label' }, a.label, h('span', { class: 'muted small' }, a.phone ? ` +${a.phone}` : ''))
+              h('span', { class: 'menu-label' }, a.label, h('span', { class: 'muted small' }, a.phone ? ` +${a.phone}` : '')),
+              a.muted ? h('span', { class: 'flag', 'aria-label': 'Muted' }, icon('mute')) : null
             ),
+        iconButton(a.muted ? 'bell' : 'mute', a.muted ? 'Turn notifications on' : 'Mute notifications of this account', async () => {
+          a.muted = !a.muted
+          render()
+          await request('account.mute', { id: a.id, muted: a.muted }).catch(fail)
+        }),
         iconButton('edit', 'Rename', () => ((S.renaming = a.id), render(), root.querySelector(`[data-k="rename-${a.id}"]`)?.select())),
         iconButton('trash', 'Unlink and remove', () => {
           S.menu = false
@@ -532,6 +539,7 @@ function homeScreen() {
       { class: 'switcher', 'aria-haspopup': 'menu', 'aria-expanded': S.menu ? 'true' : 'false', onclick: (e) => (e.stopPropagation(), (S.menu = !S.menu), render()) },
       a ? statusDot(a) : null,
       h('span', { class: 'switcher-name' }, a?.label ?? 'WhatsApp'),
+      a?.muted ? h('span', { class: 'flag', 'aria-label': 'Notifications muted' }, icon('mute')) : null,
       icon('chevron')
     ),
     h('span', { class: 'grow' }),

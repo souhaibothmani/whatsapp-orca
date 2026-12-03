@@ -12,7 +12,8 @@ here. The phone stays the main device.
 
 1. **Link**: QR code, or "Link with phone number" (an 8-character code to type on the phone).
    Several accounts can be linked (for example WhatsApp and WhatsApp Business); the name at the top
-   switches between them, renames them and unlinks them.
+   switches between them, renames them, unlinks them, and **mutes** one (its bell: no desktop
+   notifications and no count in Orca's status bar; its chats and badges stay).
 2. **Chats**: newest first, pinned on top, unread counts, muted chats (no notifications), archived
    chats folded at the bottom. Filters: All, Unread, Groups. The pencil starts a chat with a number.
 3. **Chat**: messages as bubbles, with WhatsApp's formatting (`*bold*`, `_italic_`, `~strike~`,

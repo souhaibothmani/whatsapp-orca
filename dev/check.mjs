@@ -56,6 +56,12 @@ await page.fill('[aria-label="Search chats"]', '')
 await page.click('.switcher')
 await snap('1b-accounts')
 if ((await page.locator('.menu-row .menu-label').count()) !== 2) fail('account menu rows')
+// Muting an account: its bell in the menu; the switcher shows it muted.
+await page.click('.menu-row:has-text("WhatsApp Business") [aria-label="Mute notifications of this account"]')
+await page.waitForTimeout(200)
+if (JSON.stringify((await calls('account.mute')).at(-1)) !== JSON.stringify({ id: 'a2', muted: true })) fail('account.mute not sent')
+if (!(await page.isVisible('.menu-row:has-text("WhatsApp Business") [aria-label="Turn notifications on"]'))) fail('muted account shows no way back')
+await snap('1c-account-muted')
 await page.mouse.click(200, 700)
 
 // Group chat: every kind of message shows.

@@ -79,6 +79,11 @@ window.__incoming = (text) => {
 }
 const handlers = {
   'accounts.list': () => ({ accounts }),
+  'account.mute': ({ id, muted }) => {
+    accounts = accounts.map((a) => (a.id === id ? { ...a, muted } : a))
+    emit('accounts.changed', { accounts })
+    return { ok: true }
+  },
   'link.start': () => {
     linkId = 'L1'
     emit('link.update', { linkId, status: 'waiting', qr })

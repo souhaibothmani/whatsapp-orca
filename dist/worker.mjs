@@ -188749,7 +188749,14 @@ ${chat}`;
     pending.set(k2, p);
     later("messages", 250, postMessages);
   }
+  const mutedAccts = /* @__PURE__ */ new Set();
   async function saved() {
+    const list = await readSaved();
+    mutedAccts.clear();
+    for (const x2 of list) if (x2.muted) mutedAccts.add(x2.id);
+    return list;
+  }
+  async function readSaved() {
     const v = await orca.storage.get(LIST_KEY).catch(() => null);
     return Array.isArray(v) ? v.filter((s) => s && isAcct(s.id)) : [];
   }
@@ -188782,7 +188789,8 @@ ${chat}`;
         phone: x2?.phone ?? "",
         name: x2?.name ?? "",
         status: x2?.status ?? "closed",
-        syncing: x2?.syncing ?? false
+        syncing: x2?.syncing ?? false,
+        muted: !!s.muted
       };
     });
   }
@@ -188794,7 +188802,7 @@ ${chat}`;
   function badgeLater() {
     later("badge", 500, () => {
       let n = 0;
-      for (const s of sessions.values()) n += unreadChats(Object.values(s.store.meta.chats));
+      for (const s of sessions.values()) if (!mutedAccts.has(s.id)) n += unreadChats(Object.values(s.store.meta.chats));
       void badge(n);
     });
   }
@@ -188924,6 +188932,7 @@ ${chat}`;
     const s = sessions.get(acct);
     if (!s) return;
     const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, focus.values(), acct, chat, FOCUS_MS);
+    if (mutedAccts.has(acct) && quiet !== "open") return;
     if (quiet === "muted") return;
     if (quiet === "open") {
       void s.markRead(chat);
@@ -189017,6 +189026,12 @@ ${chat}`;
   orca.panels.handle("account.rename", async ({ id, label }) => {
     if (!isAcct(id) || typeof label !== "string" || !label.trim() || label.length > 60) bad("A name of 1-60 characters");
     await editList((list) => list.map((s) => s.id === id ? { ...s, label: label.trim() } : s));
+    postAccounts();
+    return { ok: true };
+  });
+  orca.panels.handle("account.mute", async ({ id, muted }) => {
+    if (!isAcct(id) || typeof muted !== "boolean") bad("id and muted are required");
+    await editList((list) => list.map((s) => s.id === id ? { ...s, muted } : s));
     postAccounts();
     return { ok: true };
   });
