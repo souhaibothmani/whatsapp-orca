@@ -339,6 +339,9 @@ export class Session {
     // (It can also be the recipient's number when the sender's is missing: kept then.)
     const alt = key.remoteJidAlt && !(key.fromMe && jidNormalizedUser(key.remoteJidAlt) === this.me) ? key.remoteJidAlt : undefined
     if (alt && remote.endsWith('@lid') && alt.endsWith('@s.whatsapp.net')) void this.mapLid(remote, alt)
+    // Someone who writes from their number can carry their LID too: my own messages from the phone
+    // may come to that LID, and must land in this same chat.
+    if (alt && !key.fromMe && remote.endsWith('@s.whatsapp.net') && alt.endsWith('@lid')) void this.mapLid(alt, remote)
     if (key.participant && key.participantAlt) {
       const [lid, pn] = key.participant.endsWith('@lid') ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant]
       if (lid.endsWith('@lid') && pn.endsWith('@s.whatsapp.net')) void this.mapLid(lid, pn)
@@ -507,6 +510,7 @@ export class Session {
       list.push(m)
       byChat.set(chat, list)
     }
+    this.regroup(byChat)
     for (const [chat, list] of byChat) {
       const meta = this.store.chat(chat)
       meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))
@@ -528,6 +532,16 @@ export class Session {
     }
   }
 
+  /** A later message of a batch can tell an earlier one's LID: groups again by today's id. */
+  private regroup(byChat: Map<string, WAMessage[]>): void {
+    for (const [chat, list] of [...byChat]) {
+      const target = this.store.canon(chat)
+      if (target === chat) continue
+      byChat.delete(chat)
+      byChat.set(target, [...(byChat.get(target) ?? []), ...list])
+    }
+  }
+
   private async upsert(messages: WAMessage[], live: boolean): Promise<void> {
     // My own message to someone known only by LID: their number first, or it opens a second chat.
     await this.learnLids(messages.filter((m) => m.key.fromMe && m.key.remoteJid?.endsWith('@lid')).map((m) => m.key.remoteJid!))
@@ -542,6 +556,7 @@ export class Session {
       list.push(m)
       byChat.set(chat, list)
     }
+    this.regroup(byChat)
     for (const [chat, list] of byChat) {
       const meta = this.store.chat(chat)
       meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))

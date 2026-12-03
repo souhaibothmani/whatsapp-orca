@@ -187835,6 +187835,7 @@ var Session = class {
     const remote = key.remoteJid ?? "";
     const alt = key.remoteJidAlt && !(key.fromMe && jidNormalizedUser(key.remoteJidAlt) === this.me) ? key.remoteJidAlt : void 0;
     if (alt && remote.endsWith("@lid") && alt.endsWith("@s.whatsapp.net")) void this.mapLid(remote, alt);
+    if (alt && !key.fromMe && remote.endsWith("@s.whatsapp.net") && alt.endsWith("@lid")) void this.mapLid(alt, remote);
     if (key.participant && key.participantAlt) {
       const [lid, pn] = key.participant.endsWith("@lid") ? [key.participant, key.participantAlt] : [key.participantAlt, key.participant];
       if (lid.endsWith("@lid") && pn.endsWith("@s.whatsapp.net")) void this.mapLid(lid, pn);
@@ -187987,6 +187988,7 @@ var Session = class {
       list.push(m2);
       byChat.set(chat, list);
     }
+    this.regroup(byChat);
     for (const [chat, list] of byChat) {
       const meta = this.store.chat(chat);
       meta.t = Math.max(meta.t, ...list.map((m2) => num(m2.messageTimestamp)));
@@ -188006,6 +188008,15 @@ var Session = class {
       this.store.touch();
     }
   }
+  /** A later message of a batch can tell an earlier one's LID: groups again by today's id. */
+  regroup(byChat) {
+    for (const [chat, list] of [...byChat]) {
+      const target = this.store.canon(chat);
+      if (target === chat) continue;
+      byChat.delete(chat);
+      byChat.set(target, [...byChat.get(target) ?? [], ...list]);
+    }
+  }
   async upsert(messages, live) {
     await this.learnLids(messages.filter((m2) => m2.key.fromMe && m2.key.remoteJid?.endsWith("@lid")).map((m2) => m2.key.remoteJid));
     const byChat = /* @__PURE__ */ new Map();
@@ -188019,6 +188030,7 @@ var Session = class {
       list.push(m2);
       byChat.set(chat, list);
     }
+    this.regroup(byChat);
     for (const [chat, list] of byChat) {
       const meta = this.store.chat(chat);
       meta.t = Math.max(meta.t, ...list.map((m2) => num(m2.messageTimestamp)));
@@ -188768,7 +188780,8 @@ function activate(orca) {
     }
   }
   function watched(acct, chat) {
-    for (const f of focus.values()) if (f.acct === acct && f.chat === chat && Date.now() - f.at < FOCUS_MS) return true;
+    const canon = (j2) => sessions.get(acct)?.store.canon(j2) ?? j2;
+    for (const f of focus.values()) if (f.acct === acct && canon(f.chat) === chat && Date.now() - f.at < FOCUS_MS) return true;
     return false;
   }
   function queueMessages(acct, chat, msgs, fresh) {
@@ -188966,7 +188979,8 @@ ${chat}`;
   async function notify(acct, chat, msgs) {
     const s = sessions.get(acct);
     if (!s) return;
-    const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, focus.values(), acct, chat, FOCUS_MS);
+    const open2 = [...focus.values()].map((f) => ({ ...f, chat: s.store.canon(f.chat) }));
+    const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, open2, acct, chat, FOCUS_MS);
     if (mutedAccts.has(acct) && quiet !== "open") return;
     if (quiet === "muted") return;
     if (quiet === "open") {

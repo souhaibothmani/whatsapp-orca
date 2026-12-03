@@ -422,11 +422,33 @@ async function loadChats() {
     S.names = { ...S.names, ...r.names }
     S.me = r.me
     render()
+    catchUp(r.chats)
     // From disk after the first time: cheap even for many chats.
     wantAvatars(r.chats.slice(0, 200).map((c) => c.id))
   } catch (e) {
     if (seq === chatsSeq) fail(e)
   }
+}
+
+/**
+ * The list knows a newer message than the open chat shows (a message event that did not come
+ * here): load the chat again. Once per list time, so a newer time that never shows cannot loop.
+ */
+function catchUp(chats) {
+  const chat = S.chat
+  if (!chat?.loaded || S.nav.screen !== 'chat' || document.visibilityState !== 'visible') return
+  const row = chats.find((c) => c.id === chat.id)
+  // Not listed under this id: the worker moved it (a LID now known by its number). The load
+  // answers the new id, and the focus follows it.
+  if (!row) {
+    if (chat.caughtUp === 'gone') return
+    chat.caughtUp = 'gone'
+    return void loadMessages()
+  }
+  const newest = chat.messages.reduce((t, m) => Math.max(t, m.t), 0)
+  if (row.t <= newest || chat.caughtUp === row.t) return
+  chat.caughtUp = row.t
+  void loadMessages()
 }
 
 let chatsTimer = null

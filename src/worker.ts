@@ -141,7 +141,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   /** Only chats a panel has open get their messages posted; the rest show in the chat list. */
   function watched(acct: string, chat: string): boolean {
-    for (const f of focus.values()) if (f.acct === acct && f.chat === chat && Date.now() - f.at < FOCUS_MS) return true
+    // Compared as the store keys it now: a chat moved from its LID to its number while open.
+    const canon = (j: string) => sessions.get(acct)?.store.canon(j) ?? j
+    for (const f of focus.values()) if (f.acct === acct && canon(f.chat) === chat && Date.now() - f.at < FOCUS_MS) return true
     return false
   }
   function queueMessages(acct: string, chat: string, msgs: Msg[], fresh: boolean) {
@@ -375,7 +377,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function notify(acct: string, chat: string, msgs: WAMessage[]): Promise<void> {
     const s = sessions.get(acct)
     if (!s) return
-    const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, focus.values(), acct, chat, FOCUS_MS)
+    // The open chat as the store keys it now (it may have moved from its LID to its number).
+    const open = [...focus.values()].map((f) => ({ ...f, chat: s.store.canon(f.chat) }))
+    const quiet = quietReason(s.store.meta.chats[chat]?.muteUntil, open, acct, chat, FOCUS_MS)
     // A muted account: no notification (an open chat is still read, as below).
     if (mutedAccts.has(acct) && quiet !== 'open') return
     if (quiet === 'muted') return

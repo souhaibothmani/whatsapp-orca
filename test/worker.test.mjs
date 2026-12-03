@@ -305,3 +305,36 @@ test('repair: my messages filed under my own number go back to their chats', asy
   assert.ok(events.includes('chats'))
   await s.store.destroy()
 })
+
+test('a message from a number with its LID: my phone messages to that LID land in the same chat', async () => {
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wa-lidpn-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const s = new Session('a000000000002', dir, key, () => undefined, { changed() {}, qr() {}, pairingCode() {}, linked() {}, ended() {}, chats() {}, messages() {}, incoming() {}, mediaGone() {} })
+  s.auth = { state: { creds: { me: { id: '15550000001:3@s.whatsapp.net', lid: '999:3@lid' } } }, flush: async () => {}, cancel() {} }
+  const ROBIN_LID = '777@lid'
+  // Robin writes from the number, the LID as the other address.
+  await s.upsert([{ key: { remoteJid: ROBIN, remoteJidAlt: ROBIN_LID, fromMe: false, id: 'theirs' }, messageTimestamp: 10, message: { conversation: 'How much?' } }], true)
+  // My answer from the phone, sent to Robin's LID.
+  await s.upsert([{ key: { remoteJid: ROBIN_LID, fromMe: true, id: 'mine' }, messageTimestamp: 11, message: { conversation: 'it adds up fast' } }], true)
+  assert.deepEqual((await s.store.messages(ROBIN)).map((m) => m.key.id), ['theirs', 'mine'])
+  assert.equal(s.store.meta.chats[ROBIN_LID], undefined, 'no second chat under the LID')
+  await s.store.destroy()
+})
+
+test('one batch: my message to a LID, then theirs telling that LID: both in the number chat', async () => {
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wa-lidbatch-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const s = new Session('a000000000003', dir, key, () => undefined, { changed() {}, qr() {}, pairingCode() {}, linked() {}, ended() {}, chats() {}, messages() {}, incoming() {}, mediaGone() {} })
+  s.auth = { state: { creds: { me: { id: '15550000001:3@s.whatsapp.net', lid: '999:3@lid' } } }, flush: async () => {}, cancel() {} }
+  const ROBIN_LID = '778@lid'
+  await s.upsert([
+    { key: { remoteJid: ROBIN_LID, fromMe: true, id: 'mine' }, messageTimestamp: 10, message: { conversation: 'see you' } },
+    { key: { remoteJid: ROBIN, remoteJidAlt: ROBIN_LID, fromMe: false, id: 'theirs' }, messageTimestamp: 11, message: { conversation: 'ok' } }
+  ], false)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.deepEqual((await s.store.messages(ROBIN)).map((m) => m.key.id), ['mine', 'theirs'])
+  assert.equal(s.store.meta.chats[ROBIN_LID], undefined, 'no chat left under the LID')
+  await s.store.destroy()
+})
