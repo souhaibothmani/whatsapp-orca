@@ -164,6 +164,9 @@ const handlers = {
 window.orca = {
   plugin: {
     request: async (name, input) => {
+      // As Orca: the input must be JSON; an undefined field is refused ("input: Invalid input").
+      const hasUndefined = (v) => v === undefined || (v && typeof v === 'object' && Object.values(v).some(hasUndefined))
+      if (input !== undefined && hasUndefined(input)) throw Object.assign(new Error('input: Invalid input'), { code: 'invalid_params' })
       // Orca's frame refuses past its rate (600 in 10 s); a test can lower it with window.__limit.
       const now = Date.now()
       window.__sent = (window.__sent ?? []).filter((t) => now - t < 10_000)

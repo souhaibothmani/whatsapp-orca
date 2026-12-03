@@ -55,7 +55,15 @@ async function slot() {
     await wait(RATE_WINDOW - (now - sentAt[0]) + 10)
   }
 }
+/** Orca accepts only JSON: a field left undefined (no reply to, no thumbnail) makes it refuse the whole request. */
+function jsonOnly(v) {
+  if (Array.isArray(v)) return v.map(jsonOnly)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, jsonOnly(x)]))
+  return v
+}
+
 async function request(name, input, options) {
+  input = jsonOnly(input)
   for (let attempt = 0; ; attempt++) {
     await slot()
     try {
@@ -1891,7 +1899,7 @@ async function upload(f, caption, replyTo) {
     mime: f.mime,
     size: f.size,
     caption: caption.slice(0, 4000),
-    replyTo,
+    ...(replyTo ? { replyTo } : {}),
     asDocument: f.asDocument,
     ...(f.thumb ? { thumb: f.thumb } : {}),
     ...(f.seconds && Number.isFinite(f.seconds) ? { seconds: f.seconds } : {}),
