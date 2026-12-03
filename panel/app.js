@@ -106,6 +106,7 @@ const ICONS = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  video: '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
   pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
@@ -890,7 +891,7 @@ function message(m, first, auto) {
     'div',
     { class: `msg${mine ? ' mine' : ''}${first ? ' first' : ''}${found ? ' found' : ''}`, key: `m-${m.id}` },
     group && !mine ? (first ? avatar(m.from, N(m.from), 'xs') : h('span', { class: 'avatar-gap' })) : null,
-    h('div', { class: `bubble kind-${m.kind}` }, parts, meta, actions(m)),
+    h('div', { class: `bubble kind-${m.kind}${m.media?.round && !m.viewOnce ? ' round' : ''}` }, parts, meta, actions(m)),
     reactions
   )
 }
@@ -1044,25 +1045,75 @@ function picture(m, auto) {
   )
 }
 
+/**
+ * The video clicked before its download: it plays once it is here, as on the phone. Only in the
+ * chat it was clicked in (its full media key) and only soon after the click.
+ */
+let playWhenReady = null
+const PLAY_WAIT_MS = 60_000
+
 function video(m, autoplay) {
   const e = mediaOf(m)
   if (!e && autoplay && m.media && m.media.size <= AUTO_BYTES) void fetchMedia(m, { queued: true })
   const w = m.media?.width || 16
   const hgt = m.media?.height || 9
+  const round = Boolean(m.media?.round)
+  const gif = m.kind === 'gif'
+  const length = m.media?.seconds ? duration(m.media.seconds) : ''
   if (e?.state === 'ready') {
-    const gif = m.kind === 'gif'
-    return h('video', { class: 'video', key: `v-${m.id}`, keep: true, src: e.url, controls: !gif, autoplay: gif, loop: gif, muted: gif, playsinline: true, style: `aspect-ratio:${w} / ${hgt}` })
+    const start = playWhenReady?.key === mediaKey(m.id) && Date.now() - playWhenReady.at < PLAY_WAIT_MS
+    if (playWhenReady?.key === mediaKey(m.id)) playWhenReady = null
+    if (round) return roundVideo(m, e, length, start)
+    return h('video', { class: 'video', key: `v-${m.id}`, keep: true, src: e.url, controls: !gif, autoplay: gif || start, loop: gif, muted: gif, playsinline: true, style: `aspect-ratio:${w} / ${hgt}` })
   }
+  // Before the download, as WhatsApp: the picture, a play button, and the length (and size) in a corner.
+  const info = gif ? 'GIF' : [length, m.media ? fileSize(m.media.size) : ''].filter(Boolean).join(' · ')
   return h(
     'button',
-    { class: 'picture blur', style: `aspect-ratio:${w} / ${hgt}`, 'aria-label': 'Play video', onclick: () => void fetchMedia(m).catch(fail) },
+    {
+      class: `picture blur clip${round ? ' round' : ''}`,
+      style: round ? '' : `aspect-ratio:${w} / ${hgt}`,
+      'aria-label': round ? 'Play video message' : 'Play video',
+      onclick: () => {
+        playWhenReady = { key: mediaKey(m.id), at: Date.now() }
+        void fetchMedia(m).catch((err) => {
+          playWhenReady = null
+          fail(err)
+        })
+      }
+    },
     m.thumb ? h('img', { src: m.thumb, alt: '' }) : null,
-    h(
-      'span',
-      { class: 'media-wait' },
-      e?.state === 'loading' ? progressRing(e.progress) : h('span', { class: 'play' }, icon('play')),
-      m.media ? h('span', { class: 'media-size' }, `${m.media.seconds ? duration(m.media.seconds) + ' · ' : ''}${fileSize(m.media.size)}`) : null
-    )
+    h('span', { class: 'media-wait' }, e?.state === 'loading' ? progressRing(e.progress) : e?.state === 'error' ? icon('alert') : h('span', { class: 'play' }, icon('play'))),
+    info ? h('span', { class: 'clip-info' }, gif || round ? null : icon('video'), info) : null
+  )
+}
+
+/** A round video message, downloaded: a click plays or pauses it, with sound, as on the phone. */
+function roundVideo(m, e, length, start) {
+  return h(
+    'button',
+    {
+      class: 'round-video',
+      'aria-label': 'Play or pause video message',
+      onclick: (ev) => {
+        const v = ev.currentTarget.querySelector('video')
+        if (v) void (v.paused ? v.play().catch(() => undefined) : v.pause())
+      }
+    },
+    h('video', {
+      key: `v-${m.id}`,
+      keep: true,
+      src: e.url,
+      playsinline: true,
+      autoplay: start,
+      poster: m.thumb || undefined,
+      preload: 'metadata',
+      onplay: (ev) => ev.currentTarget.classList.add('playing'),
+      onpause: (ev) => ev.currentTarget.classList.remove('playing'),
+      onended: (ev) => ev.currentTarget.classList.remove('playing')
+    }),
+    h('span', { class: 'media-wait' }, h('span', { class: 'play' }, icon('play'))),
+    length ? h('span', { class: 'clip-info' }, length) : null
   )
 }
 

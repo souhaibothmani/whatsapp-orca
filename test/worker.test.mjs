@@ -51,6 +51,11 @@ test('media kinds', () => {
   assert.equal(previewLine(doc), '📄 plan.pdf')
   const gif = toMsg(wa('g', { videoMessage: { gifPlayback: true } }), ME, canon)
   assert.equal(gif.kind, 'gif')
+  // A round video message (video note) is a video marked round; a plain video is not.
+  const note = toMsg(wa('n', { ptvMessage: { mimetype: 'video/mp4', seconds: 6 } }), ME, canon)
+  assert.deepEqual([note.kind, note.media.round, note.media.seconds], ['video', true, 6])
+  const clip = toMsg(wa('v', { videoMessage: { mimetype: 'video/mp4', seconds: 10 } }), ME, canon)
+  assert.deepEqual([clip.kind, clip.media.round], ['video', undefined])
   const poll = toMsg(wa('p', { pollCreationMessageV3: { name: 'Lunch?', options: [{ optionName: 'Pizza' }, { optionName: 'Sushi' }] } }), ME, canon)
   assert.deepEqual(poll.poll, { name: 'Lunch?', options: ['Pizza', 'Sushi'] })
   const loc = toMsg(wa('l', { locationMessage: { degreesLatitude: 45.1, degreesLongitude: 9.2, name: 'Office' } }), ME, canon)

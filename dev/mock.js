@@ -36,7 +36,13 @@ const history = {
     msg('g8', SOFIA, 30, '', { kind: 'deleted' }),
     msg('g9', ME, 5, 'Fixed, redeploying now.', { status: 'delivered' })
   ],
-  [ROBIN]: [msg('r1', ROBIN, 300, 'Are you free tomorrow?'), msg('r2', ME, 200, 'Yes, after 10.')],
+  [ROBIN]: [
+    msg('r1', ROBIN, 300, 'Are you free tomorrow?'),
+    msg('r2', ME, 200, 'Yes, after 10.'),
+    // A video, then a round video message (WhatsApp's video note).
+    msg('r3', ROBIN, 150, '', { kind: 'video', thumb: THUMB, media: { mime: 'video/mp4', size: 1_900_000, name: null, seconds: 10, width: 480, height: 848 } }),
+    msg('r4', ROBIN, 100, '', { kind: 'video', thumb: THUMB, media: { mime: 'video/mp4', size: 1_100_000, name: null, seconds: 6, width: 384, height: 384, round: true } })
+  ],
   [SOFIA]: [msg('f1', SOFIA, 60 * 24 * 3, 'Thanks for the review!')]
 }
 let accounts = location.hash === '#link' ? [] : [

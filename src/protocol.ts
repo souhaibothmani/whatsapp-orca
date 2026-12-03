@@ -72,6 +72,8 @@ export type Media = {
   height: number | null
   /** Voice messages: the loudness bars WhatsApp sends (0-100 each), base64 bytes. */
   waveform?: string | null
+  /** A round video message (WhatsApp's video note), shown as a circle. */
+  round?: boolean
 }
 
 export type Msg = {

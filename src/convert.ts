@@ -112,7 +112,7 @@ export function content(raw: WAMessageContent | null | undefined): Content {
   }
   if (c.ptvMessage) {
     const m = c.ptvMessage
-    return { ...base, kind: 'video', thumb: jpeg(m.jpegThumbnail), media: media(m), context: m.contextInfo ?? null }
+    return { ...base, kind: 'video', thumb: jpeg(m.jpegThumbnail), media: { ...media(m), round: true }, context: m.contextInfo ?? null }
   }
   if (c.audioMessage) {
     const m = c.audioMessage

@@ -186826,7 +186826,7 @@ function content(raw) {
   }
   if (c3.ptvMessage) {
     const m2 = c3.ptvMessage;
-    return { ...base, kind: "video", thumb: jpeg(m2.jpegThumbnail), media: media(m2), context: m2.contextInfo ?? null };
+    return { ...base, kind: "video", thumb: jpeg(m2.jpegThumbnail), media: { ...media(m2), round: true }, context: m2.contextInfo ?? null };
   }
   if (c3.audioMessage) {
     const m2 = c3.audioMessage;

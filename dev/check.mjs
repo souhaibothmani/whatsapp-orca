@@ -306,6 +306,24 @@ await page.reload()
 await page.waitForSelector('text=Thanks for the review!')
 if ((await calls('notify.pending')).length < 1) fail('panel did not ask for a pending target')
 
+// Videos: a fixed width (not the thumbnail's), the length on one line; a video message is a circle.
+await page.evaluate(() => window.__emit('notify.open', { target: { acct: 'a1', chat: '15550000002@s.whatsapp.net', id: 'r3' } }))
+await page.waitForSelector('.picture.clip.round')
+const clips = await page.evaluate(() =>
+  [...document.querySelectorAll('.picture.clip')].map((b) => {
+    const info = b.querySelector('.clip-info').getBoundingClientRect()
+    return { w: Math.round(b.getBoundingClientRect().width), h: Math.round(b.getBoundingClientRect().height), round: b.classList.contains('round'), lines: Math.round(info.height / 16), text: b.querySelector('.clip-info').textContent }
+  })
+)
+const [plain, note] = clips
+if (!plain || plain.w < 200 || plain.round || plain.lines !== 1 || plain.text !== '0:10 · 1.8 MB') fail('video look: ' + JSON.stringify(plain))
+if (!note || !note.round || note.w !== note.h || note.w < 180 || note.text !== '0:06 · 1.0 MB') fail('video message look: ' + JSON.stringify(note))
+await page.locator('.picture.clip.round').scrollIntoViewIfNeeded()
+await snap('9-videos')
+await page.click('.picture.clip.round')
+await page.waitForSelector('.round-video video')
+await snap('9b-video-message')
+
 if (errors.length) fail('page errors: ' + errors.join(' | '))
 console.log(process.exitCode ? 'DONE with failures' : 'ALL OK')
 await browser.close()
