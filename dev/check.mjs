@@ -178,9 +178,41 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(150)
 if ((await calls('message.edit')).at(-1)?.text !== 'Pizza!') fail('edit: ' + JSON.stringify(await calls('message.edit')))
 
+// A picture in the box is a small square that opens big; another file is a card.
+await page.evaluate(async () => {
+  const c = document.createElement('canvas')
+  c.width = 120
+  c.height = 80
+  const g = c.getContext('2d')
+  g.fillStyle = '#1fa855'
+  g.fillRect(0, 0, 120, 80)
+  g.fillStyle = '#f5c542'
+  g.fillRect(20, 20, 50, 40)
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'))
+  const d = new DataTransfer()
+  d.items.add(new File([blob], 'board.png', { type: 'image/png' }))
+  d.items.add(new File(['a,b'], 'numbers.csv', { type: 'text/csv' }))
+  document.querySelector('[data-k="body"]').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }))
+})
+await page.waitForSelector('.tile-open img')
+const tileW = await page.locator('.tile-open img').evaluate((i) => new Promise((r) => (i.complete ? r(i.naturalWidth) : (i.onload = () => r(i.naturalWidth)))))
+if (tileW !== 120) fail('the picture preview did not draw: ' + tileW)
+if (!((await page.textContent('.file-card')) ?? '').includes('numbers.csv')) fail('no card for the csv')
+await snap('6a-attach-preview')
+await page.click('[aria-label="Preview board.png"]')
+await page.waitForSelector('.lightbox img.lightbox-img')
+await snap('6a-attach-big')
+await page.keyboard.press('Escape')
+await page.waitForSelector('.lightbox', { state: 'detached' })
+await page.hover('.tile:has([aria-label="Preview board.png"])')
+await page.click('[aria-label="Remove board.png"]')
+await page.hover('.file-card')
+await page.click('[aria-label="Remove numbers.csv"]')
+if (await page.isVisible('.tiles')) fail('files left in the box after removing them')
+
 // Attach: a 100 KB file goes in pieces under Orca's request cap, with the caption.
 await page.setInputFiles('[data-k="file-input"]', { name: 'notes.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(100_000, 7) })
-await page.waitForSelector('.attachment')
+await page.waitForSelector('.file-card')
 await snap('6-attach')
 await page.fill(compose, 'the notes')
 await page.keyboard.press('Enter')
@@ -216,7 +248,7 @@ await page.evaluate(() => {
   window.__limit = 6
 })
 await page.setInputFiles('[data-k="file-input"]', { name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(350_000, 1) })
-await page.waitForSelector('.attachment')
+await page.waitForSelector('.file-card')
 await page.keyboard.press('Enter')
 await page.waitForFunction(() => window.__uploaded?.name === 'big.bin', null, { timeout: 45_000 })
 if ((await page.evaluate(() => window.__uploaded.bytes)) !== 350_000) fail('rate-limited upload lost bytes')

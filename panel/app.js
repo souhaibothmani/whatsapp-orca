@@ -254,6 +254,7 @@ function go(nav) {
     if (S.chat) S.drafts.set(S.chat.id, draftText())
     S.replyTo = null
     S.editing = null
+    releaseAttach(S.attach)
     S.attach = []
     S.picked = []
     S.mention = null
@@ -1366,6 +1367,48 @@ async function saveFile(m) {
   }
 }
 
+/**
+ * A file in the message box, as WhatsApp and Slack show it: a picture or video as a small square
+ * (a click opens it big), any other file as a card. Pictures and MP4s can go "As file".
+ */
+function attachmentTile(f, i) {
+  const remove = h('button', { class: 'tile-x', 'aria-label': `Remove ${f.name}`, tip: 'Remove', disabled: S.sending, onclick: () => (releaseAttach(S.attach.splice(i, 1)), render()) }, icon('x'))
+  const asFile = /^(image\/(jpeg|png|webp)|video\/mp4)$/.test(f.mime)
+    ? h('label', { class: 'small as-doc' }, h('input', { type: 'checkbox', checked: f.asDocument, onchange: (e) => ((f.asDocument = e.target.checked), render()) }), 'As file')
+    : null
+  if (f.url) {
+    const video = f.mime.startsWith('video/')
+    return h(
+      'div',
+      { class: 'tile-col' },
+      h(
+        'span',
+        { class: 'tile' },
+        h(
+          'button',
+          { class: 'tile-open', key: `att-${f.url}`, 'aria-label': `Preview ${f.name}`, tip: f.name, onclick: () => ((S.lightbox = { local: f.url, video, name: f.name }), render(), root.querySelector('[data-k="lightbox-close"]')?.focus()) },
+          video ? h('video', { key: `att-v-${f.url}`, keep: true, src: f.url, muted: true, preload: 'metadata', playsinline: true, poster: f.preview || undefined }) : h('img', { src: f.url, alt: '' }),
+          video ? h('span', { class: 'tile-play' }, icon('play')) : null
+        ),
+        remove
+      ),
+      asFile
+    )
+  }
+  return h(
+    'div',
+    { class: 'tile-col' },
+    h(
+      'span',
+      { class: 'tile file-card', tip: f.name },
+      h('span', { class: 'file-card-icon' }, icon('file')),
+      h('span', { class: 'file-card-text' }, h('span', { class: 'file-card-name' }, f.name), h('span', { class: 'file-card-kind' }, [ext(f.name) || 'File', fileSize(f.size)].join(' · '))),
+      remove
+    ),
+    asFile
+  )
+}
+
 function openLightbox(m) {
   S.lightbox = { id: m.id, kind: m.kind, name: m.media?.name ?? '', thumb: m.thumb, mime: m.media?.mime ?? '', msg: m, text: null }
   render()
@@ -1381,8 +1424,19 @@ function openLightbox(m) {
 function lightbox() {
   const box = S.lightbox
   if (!box || !S.chat) return null
-  const e = S.media.get(mediaKey(box.id))
   const close = () => ((S.lightbox = null), render())
+  if (box.local) {
+    // A file still in the message box: the picture, or the video with its controls.
+    return h(
+      'div',
+      { class: 'lightbox', role: 'dialog', 'aria-label': box.name, onclick: close },
+      h('div', { class: 'lightbox-bar', onclick: (ev) => ev.stopPropagation() }, h('span', { class: 'lightbox-name' }, box.name), h('button', { class: 'icon-btn', key: 'lightbox-close', 'aria-label': 'Close', tip: 'Close', onclick: close }, icon('x'))),
+      box.video
+        ? h('video', { class: 'lightbox-img', key: 'lightbox-video', keep: true, src: box.local, controls: true, autoplay: true, playsinline: true, onclick: (ev) => ev.stopPropagation() })
+        : h('img', { class: 'lightbox-img', src: box.local, alt: box.name, onclick: (ev) => ev.stopPropagation() })
+    )
+  }
+  const e = S.media.get(mediaKey(box.id))
   let content
   if (box.text !== null) content = h('pre', { class: 'lightbox-text', onclick: (ev) => ev.stopPropagation() }, box.text)
   else if (e?.state === 'ready' && /^image\//.test(e.mime)) content = h('img', { class: 'lightbox-img', src: e.url, alt: box.name, onclick: (ev) => ev.stopPropagation() })
@@ -1697,18 +1751,7 @@ function composer(row) {
     ? h(
         'div',
         { class: 'attachments' },
-        S.attach.map((f, i) =>
-          h(
-            'div',
-            { class: 'attachment' },
-            f.preview ? h('img', { src: f.preview, alt: '' }) : h('span', { class: 'doc-icon' }, icon('file'), h('span', { class: 'doc-ext' }, ext(f.name))),
-            h('span', { class: 'att-text' }, h('span', { class: 'att-name' }, f.name), h('span', { class: 'muted small' }, fileSize(f.size))),
-            /^(image\/(jpeg|png|webp)|video\/mp4)$/.test(f.mime)
-              ? h('label', { class: 'small as-doc' }, h('input', { type: 'checkbox', checked: f.asDocument, onchange: (e) => ((f.asDocument = e.target.checked), render()) }), 'As file')
-              : null,
-            iconButton('x', `Remove ${f.name}`, () => (S.attach.splice(i, 1), render()))
-          )
-        ),
+        h('div', { class: 'tiles' }, S.attach.map((f, i) => attachmentTile(f, i))),
         h('div', { class: 'muted small' }, S.attach.length > 1 ? 'The text goes with the first file.' : 'The text goes with the file.')
       )
     : null
@@ -1858,7 +1901,19 @@ function withMentions(text) {
   return { text: out, mentions: [...new Set(mentions)] }
 }
 
+/** Files that leave the box (sent, removed, another chat): their previews are let go. */
+function releaseAttach(list) {
+  for (const f of list) {
+    if (!f.url) continue
+    // Its big view closes with it: a let-go preview would show broken.
+    if (S.lightbox?.local === f.url) S.lightbox = null
+    URL.revokeObjectURL(f.url)
+  }
+}
+
 async function addFiles(files) {
+  // Reading a picture or video takes a moment: a file read while another chat opened is not added there.
+  const where = `${S.nav.acct}/${S.nav.chat}`
   for (const file of files) {
     if (S.attach.length >= 10) {
       S.error = 'Up to 10 files at a time.'
@@ -1868,10 +1923,22 @@ async function addFiles(files) {
       S.error = `${file.name} is over 64 MB.`
       continue
     }
-    const f = { file, name: file.name || 'file', size: file.size, mime: file.type || 'application/octet-stream', asDocument: false, preview: null, thumb: null }
+    const f = { file, name: file.name || 'file', size: file.size, mime: file.type || 'application/octet-stream', asDocument: false, preview: null, thumb: null, url: null }
+    // Pictures and videos the panel can draw: shown as a square in the box, big on a click.
+    if (/^(image\/(jpeg|png|webp|gif)|video\/(mp4|webm|quicktime))$/.test(f.mime)) f.url = URL.createObjectURL(file)
     if (/^image\/(jpeg|png|webp|gif)$/.test(f.mime)) await describeImage(f)
-    else if (/^video\//.test(f.mime)) await describeVideo(f)
-    else if (/^audio\//.test(f.mime)) await describeAudio(f)
+    else if (/^video\//.test(f.mime)) {
+      await describeVideo(f)
+      // A video this browser cannot read (HEVC .mov): a card, not a black square.
+      if (!f.preview && f.url) {
+        URL.revokeObjectURL(f.url)
+        f.url = null
+      }
+    } else if (/^audio\//.test(f.mime)) await describeAudio(f)
+    if (`${S.nav.acct}/${S.nav.chat}` !== where) {
+      releaseAttach([f])
+      return render()
+    }
     S.attach.push(f)
   }
   render()
@@ -1948,9 +2015,9 @@ function bytesToBase64(bytes) {
   return btoa(bin)
 }
 
-async function upload(f, caption, replyTo) {
-  const acct = S.nav.acct
-  const chat = S.chat.id
+/** One file to the chat the send started in (`to`), even if another chat is open by now. */
+async function upload(f, caption, replyTo, to) {
+  const { acct, chat } = to
   const { uploadId } = await request('upload.start', {
     acct,
     chat,
@@ -2011,12 +2078,14 @@ async function send() {
   S.error = null
   const files = S.attach
   const replyTo = S.replyTo?.id
+  const to = { acct: S.nav.acct, chat: chat.id }
   render()
   try {
     if (files.length) {
       for (let i = 0; i < files.length; i++) {
-        const sent = await upload(files[i], i === 0 ? text : '', i === 0 ? replyTo : undefined)
+        const sent = await upload(files[i], i === 0 ? text : '', i === 0 ? replyTo : undefined, to)
         chat.messages = merge(chat.messages, [sent])
+        releaseAttach([files[i]])
         S.attach = S.attach.filter((x) => x !== files[i])
         render()
       }

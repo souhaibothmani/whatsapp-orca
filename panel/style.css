@@ -1355,33 +1355,143 @@ svg {
   margin-bottom: 6px;
 }
 
-.attachment {
+/* Files in the message box: pictures and videos as squares, other files as cards. */
+.tiles {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--soft);
-  border-radius: 6px;
-  padding: 4px 6px;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
 }
 
-.attachment img {
-  width: 36px;
-  height: 36px;
-  object-fit: cover;
-  border-radius: 4px;
-}
-
-.att-text {
-  flex: 1;
-  min-width: 0;
+.tile-col {
   display: flex;
   flex-direction: column;
+  gap: 3px;
 }
 
-.att-name {
+.tile {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.tile-open {
+  display: block;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  cursor: zoom-in;
+}
+
+.tile-open img,
+.tile-open video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tile-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.tile-play svg {
+  width: 22px;
+  height: 22px;
+  padding: 5px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 55%);
+  fill: #fff;
+  stroke: none;
+}
+
+/* Remove: on the corner, shown on hover or focus (always on a touch screen). */
+.tile-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  opacity: 0;
+}
+
+.tile:hover .tile-x,
+.tile:focus-within .tile-x {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tile-x {
+    opacity: 1;
+  }
+}
+
+.tile-x svg {
+  width: 12px;
+  height: 12px;
+}
+
+.file-card {
+  align-items: center;
+  gap: 8px;
+  height: 64px;
+  max-width: 230px;
+  padding: 0 12px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+
+.file-card-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--wa-deep);
+  color: #fff;
+}
+
+.file-card-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.file-card-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.file-card-name {
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.file-card-kind {
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .as-doc {
