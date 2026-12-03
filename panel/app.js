@@ -2104,6 +2104,7 @@ let searchSeq = 0
 let searchAbort = null
 async function runSearch() {
   const s = S.search
+  if (!s) return
   const q = s.query.trim()
   if (q.length < 2) return
   const seq = ++searchSeq
@@ -2516,6 +2517,8 @@ function openTarget(target) {
   const here = S.nav.screen === 'chat' && S.nav.acct === acct && S.nav.chat === target.chat
   if (here && key === openedTarget.key && Date.now() - openedTarget.at < 60_000) return true
   openedTarget = { key, at: Date.now() }
+  // A search waiting for its pause would run on a closed search: stopped with it.
+  clearTimeout(S.search?.timer)
   S.search = null
   S.lightbox = null
   S.forward = null
