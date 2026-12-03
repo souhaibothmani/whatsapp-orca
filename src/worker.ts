@@ -300,7 +300,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (keychain) await orca.secrets.set(`key.${s.id}`, l.key)
       else await orca.storage.set(`key.${s.id}`, l.key)
       const label = s.kind === 'business' ? 'WhatsApp Business' : 'WhatsApp'
-      await editList((list) => [...list, { id: s.id, label, storedIn: keychain ? 'keychain' : 'storage' }])
+      // The same number linked again keeps its mute.
+      const wasMuted = (await saved()).some((x) => x.muted && sessions.get(x.id)?.phone === s.phone && !!s.phone)
+      await editList((list) => [...list, { id: s.id, label, storedIn: keychain ? 'keychain' : 'storage', ...(wasMuted ? { muted: true } : {}) }])
     } catch (e) {
       // Not kept: unlink it from the phone and delete its key and files, or it lingers as a ghost.
       if (links.get(linkId) === l) links.delete(linkId)
@@ -383,6 +385,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       return
     }
     const all = await saved()
+    // Muted meanwhile (the list was just read again).
+    if (mutedAccts.has(acct)) return
     const account = all.length > 1 ? all.find((x) => x.id === acct)?.label || null : null
     // The slots are taken at once (no await in between): two chats at the same time share the limit.
     const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < BURST_MS)
@@ -511,6 +515,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('account.mute', async ({ id, muted }) => {
     if (!isAcct(id) || typeof muted !== 'boolean') bad('id and muted are required')
     await editList((list) => list.map((s) => (s.id === id ? { ...s, muted } : s)))
+    // At once, not at the next read of the list: notifications and the count follow now.
+    if (muted) mutedAccts.add(id)
+    else mutedAccts.delete(id)
     postAccounts()
     return { ok: true as const }
   })

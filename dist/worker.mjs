@@ -188870,7 +188870,8 @@ ${chat}`;
       if (keychain) await orca.secrets.set(`key.${s.id}`, l.key);
       else await orca.storage.set(`key.${s.id}`, l.key);
       const label = s.kind === "business" ? "WhatsApp Business" : "WhatsApp";
-      await editList((list) => [...list, { id: s.id, label, storedIn: keychain ? "keychain" : "storage" }]);
+      const wasMuted = (await saved()).some((x2) => x2.muted && sessions.get(x2.id)?.phone === s.phone && !!s.phone);
+      await editList((list) => [...list, { id: s.id, label, storedIn: keychain ? "keychain" : "storage", ...wasMuted ? { muted: true } : {} }]);
     } catch (e) {
       if (links.get(linkId) === l) links.delete(linkId);
       await orca.secrets.delete(`key.${s.id}`).catch(() => void 0);
@@ -188939,6 +188940,7 @@ ${chat}`;
       return;
     }
     const all = await saved();
+    if (mutedAccts.has(acct)) return;
     const account = all.length > 1 ? all.find((x2) => x2.id === acct)?.label || null : null;
     const times = (burst.get(acct) ?? []).filter((t) => Date.now() - t < BURST_MS);
     const shown = msgs.slice(-BURST_MAX).slice(0, Math.max(0, BURST_MAX - times.length));
@@ -189032,6 +189034,8 @@ ${chat}`;
   orca.panels.handle("account.mute", async ({ id, muted }) => {
     if (!isAcct(id) || typeof muted !== "boolean") bad("id and muted are required");
     await editList((list) => list.map((s) => s.id === id ? { ...s, muted } : s));
+    if (muted) mutedAccts.add(id);
+    else mutedAccts.delete(id);
     postAccounts();
     return { ok: true };
   });
