@@ -53,7 +53,9 @@ const chats = () => [
   { id: GROUP, name: 'Acme team', group: true, unread: 3, t: history[GROUP].at(-1).t, archived: false, pinned: true, muted: false, readOnly: false, last: { fromMe: true, from: ME, text: 'Fixed, redeploying now.', kind: 'text' } },
   { id: ROBIN, name: 'Robin Vale', group: false, unread: 0, t: history[ROBIN].at(-1).t, archived: false, pinned: false, muted: false, readOnly: false, last: { fromMe: true, from: ME, text: 'Yes, after 10.', kind: 'text' } },
   { id: SOFIA, name: 'Sofia', group: false, unread: 1, t: history[SOFIA].at(-1).t, archived: false, pinned: false, muted: true, readOnly: false, last: { fromMe: false, from: SOFIA, text: 'Thanks for the review!', kind: 'text' } },
-  { id: PAT, name: '+15550000004 ~ Pat', group: false, unread: 0, t: now - 86400 * 40, archived: true, pinned: false, muted: false, readOnly: false, last: { fromMe: false, from: PAT, text: '📄 old.pdf', kind: 'document' } }
+  { id: PAT, name: '+15550000004 ~ Pat', group: false, unread: 0, t: now - 86400 * 40, archived: true, pinned: false, muted: false, readOnly: false, last: { fromMe: false, from: PAT, text: '📄 old.pdf', kind: 'document' } },
+  // A long list (window.__manyChats), older than the chats above.
+  ...Array.from({ length: window.__manyChats ?? 0 }, (_, i) => ({ id: `1555200${String(i).padStart(4, '0')}@s.whatsapp.net`, name: `Contact ${i}`, group: false, unread: 0, t: now - 86400 * 50 - i * 60, archived: false, pinned: false, muted: false, readOnly: false, last: { fromMe: false, from: null, text: `Note ${i}`, kind: 'text' } }))
 ]
 const listeners = {}
 const emit = (event, payload) => setTimeout(() => (listeners[event] ?? []).forEach((f) => f(structuredClone(payload))), 0)

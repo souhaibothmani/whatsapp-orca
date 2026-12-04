@@ -539,6 +539,14 @@ svg {
   width: 100%;
   padding: 8px 12px;
   text-align: left;
+  /* Rows off screen are not laid out or painted; 56px is a row's real height, so the scroll does not move. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+/* The end of the rows drawn: near the screen, more rows are drawn. */
+.more-rows {
+  height: 1px;
 }
 
 .chat-item:hover {

@@ -83,6 +83,12 @@ const UPLOAD_MAX = 64 * 1024 * 1024
 /** Pictures and stickers up to this size load by themselves, as in WhatsApp. */
 const AUTO_BYTES = 4 * 1024 * 1024
 const MEDIA_KEEP = 150 * 1024 * 1024
+/** Chats seen last, kept to show at once when opened again (while the fresh copy loads). */
+const CHAT_CACHE = 20
+/** Messages kept per chat in that cache: the newest, as many as the worker's first page. */
+const CACHE_MESSAGES = 60
+/** Chat rows drawn at first on the home screen; more as the list nears its end. */
+const ROWS_STEP = 150
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd' : 'Ctrl'
 const EDIT_WINDOW = 15 * 60
 /** Text a request can carry inside Orca's 66,560-byte cap, with room for the rest. */
@@ -220,7 +226,9 @@ const S = {
   /** The box has text (the send button shows instead of the microphone). */
   typed: false,
   /** A voice recording: { recId, started, levels, error, sending }. */
-  rec: null
+  rec: null,
+  /** Chat rows drawn on the home screen (see ROWS_STEP). */
+  rows: ROWS_STEP
 }
 
 /**
@@ -243,7 +251,10 @@ const N = (jid) => (jid === S.me ? 'You' : nameOf(S.names, jid))
 function go(nav) {
   const before = `${S.nav.acct}/${S.nav.chat}`
   const acctBefore = S.nav.acct
+  const screenBefore = S.nav.screen
   S.nav = { ...S.nav, ...nav }
+  // Back on the list (or another account's): its first rows only, as on a fresh start.
+  if (S.nav.screen === 'home' && (screenBefore !== 'home' || S.nav.acct !== acctBefore)) S.rows = ROWS_STEP
   if (`${S.nav.acct}/${S.nav.chat}` !== before || S.nav.screen !== 'chat') {
     // A voice is heard only with its player on screen: leaving the chat stops it.
     for (const p of players.values()) p.audio.pause()
@@ -253,6 +264,7 @@ function go(nav) {
   if (S.rec && (S.nav.screen !== 'chat' || S.nav.chat !== S.rec.chat)) void stopVoice(false)
   if (`${S.nav.acct}/${S.nav.chat}` !== before) {
     if (S.chat) S.drafts.set(S.chat.id, draftText())
+    keepChat(S.chat)
     S.replyTo = null
     S.editing = null
     releaseAttach(S.attach)
@@ -289,6 +301,7 @@ async function loadAccounts() {
 
 function setAccounts(accounts) {
   S.accounts = accounts
+  for (const k of chatCache.keys()) if (!accounts.some((a) => k.startsWith(`${a.id}/`))) chatCache.delete(k)
   if (!accounts.some((a) => a.id === S.nav.acct)) {
     for (const p of players.values()) p.audio.pause()
     players.clear()
@@ -419,7 +432,8 @@ async function loadChats() {
     const r = await request('chats.list', { acct })
     if (seq !== chatsSeq || acct !== S.nav.acct) return
     S.chats = r.chats
-    S.names = { ...S.names, ...r.names }
+    // A chat's own name comes in its row, not in `names`.
+    S.names = { ...S.names, ...r.names, ...Object.fromEntries(r.chats.map((c) => [c.id, c.name])) }
     S.me = r.me
     render()
     catchUp(r.chats)
@@ -436,7 +450,8 @@ async function loadChats() {
  */
 function catchUp(chats) {
   const chat = S.chat
-  if (!chat?.loaded || S.nav.screen !== 'chat' || document.visibilityState !== 'visible') return
+  // Not loaded from the worker yet (shown from the cache): that load brings the newest anyway.
+  if (!chat?.synced || S.nav.screen !== 'chat' || document.visibilityState !== 'visible') return
   const row = chats.find((c) => c.id === chat.id)
   // Not listed under this id: the worker moved it (a LID now known by its number). The load
   // answers the new id, and the focus follows it.
@@ -614,7 +629,7 @@ function homeScreen() {
       value: S.query,
       placeholder: 'Search chats',
       'aria-label': 'Search chats',
-      oninput: (e) => ((S.query = e.target.value), render())
+      oninput: (e) => ((S.query = e.target.value), (S.rows = ROWS_STEP), render())
     }),
     h(
       'div',
@@ -623,7 +638,7 @@ function homeScreen() {
         ['all', 'All'],
         ['unread', 'Unread'],
         ['groups', 'Groups']
-      ].map(([k, label]) => h('button', { class: `chip${S.filter === k ? ' on' : ''}`, role: 'tab', 'aria-selected': S.filter === k ? 'true' : 'false', onclick: () => ((S.filter = k), render()) }, label))
+      ].map(([k, label]) => h('button', { class: `chip${S.filter === k ? ' on' : ''}`, role: 'tab', 'aria-selected': S.filter === k ? 'true' : 'false', onclick: () => ((S.filter = k), (S.rows = ROWS_STEP), render()) }, label))
     )
   )
   let body
@@ -632,16 +647,23 @@ function homeScreen() {
     const shown = filterChats(S.chats, S.query, S.filter)
     const main = shown.filter((c) => !c.archived)
     const arch = shown.filter((c) => c.archived)
+    // Thousands of chats: the first rows only, more as the list nears its end. Filters and search
+    // still look at every chat.
+    const max = typeof IntersectionObserver === 'function' ? S.rows : Infinity
+    const drawn = main.slice(0, max)
+    const room = max - drawn.length
+    const cut = drawn.length < main.length || (S.archived && arch.length > room)
     body = [
-      main.map(chatItem),
-      arch.length
+      drawn.map(chatItem),
+      arch.length && drawn.length === main.length
         ? h(
             'div',
             { class: 'section' },
             h('button', { class: 'section-head', 'aria-expanded': S.archived ? 'true' : 'false', onclick: () => ((S.archived = !S.archived), render()) }, icon('archive'), `Archived (${arch.length})`, h('span', { class: `fold${S.archived ? ' open' : ''}` }, icon('chevron'))),
-            S.archived ? arch.map(chatItem) : null
+            S.archived ? arch.slice(0, room).map(chatItem) : null
           )
         : null,
+      cut ? h('div', { class: 'more-rows', key: 'more-rows', 'aria-hidden': 'true' }) : null,
       shown.length ? null : h('p', { class: 'empty' }, S.chats.length ? 'No chats match.' : a?.syncing ? 'Your chats are on their way.' : 'No chats yet.')
     ]
   }
@@ -673,11 +695,29 @@ function chatItem(c) {
 
 // ---------- one chat ----------
 
+/** account/chat -> { messages, more }, the least used first (see CHAT_CACHE). */
+const chatCache = new Map()
+
+/** Keeps a chat's newest messages, to show at once when it opens again. */
+function keepChat(chat) {
+  if (!chat?.acct || !chat.loaded) return
+  const k = `${chat.acct}/${chat.id}`
+  const messages = chat.messages.slice(-CACHE_MESSAGES)
+  chatCache.delete(k)
+  chatCache.set(k, { messages, more: chat.more || messages.length < chat.messages.length })
+  for (const old of chatCache.keys()) {
+    if (chatCache.size <= CHAT_CACHE) break
+    chatCache.delete(old)
+  }
+}
+
 let chatSeq = 0
 function openChat(id, at) {
   go({ screen: 'chat', chat: id })
+  // Seen before: its messages show at once (`loaded`); `synced` once the worker's copy is here.
+  const kept = chatCache.get(`${S.nav.acct}/${id}`)
   // `stick`: kept at the bottom while pictures and cards load and the list grows, until you scroll up.
-  S.chat = { id, messages: [], more: false, loaded: false, older: false, unreadFrom: chatRow(id)?.unread ?? 0, stick: !at }
+  S.chat = { acct: S.nav.acct, id, messages: kept?.messages ?? [], more: kept?.more ?? false, loaded: !!kept, synced: false, older: false, unreadFrom: chatRow(id)?.unread ?? 0, stick: !at, cachedIds: new Set(kept?.messages.map((m) => m.id)) }
   S.scroll = at ? { to: at } : 'bottom'
   if (at) S.highlight = { id: at, until: Date.now() + 3000 }
   void loadMessages()
@@ -700,14 +740,20 @@ async function loadMessages() {
     S.names = { ...S.names, ...r.names }
     if (r.chat && r.chat !== chat.id) {
       // The worker keeps this chat under the phone number now (it was a LID).
+      chatCache.delete(`${chat.acct}/${chat.id}`)
       chat.id = r.chat
       if (S.nav.screen === 'chat') S.nav = { ...S.nav, chat: r.chat }
       saveNav()
       void sendFocus()
     }
-    chat.messages = merge(chat.messages, r.messages)
+    // The first answer replaces what the cache showed (deletes, edits, a cleared chat); messages that
+    // came after the open (events, sends) stay.
+    const shown = chat.synced ? chat.messages : chat.messages.filter((m) => !chat.cachedIds?.has(m.id))
+    chat.messages = merge(shown, r.messages)
     chat.more = r.more
     chat.loaded = true
+    chat.synced = true
+    keepChat(chat)
     render()
     wantAvatars([chat.id])
     if (isGroup(chat.id)) void loadGroup(false)
@@ -719,7 +765,8 @@ async function loadMessages() {
 
 async function loadOlder() {
   const chat = S.chat
-  if (!chat || chat.older || !chat.messages.length) return
+  // Older than the cache's copy only once the worker's copy is here.
+  if (!chat || chat.older || !chat.synced || !chat.messages.length) return
   chat.older = true
   render()
   try {
@@ -1005,10 +1052,7 @@ function fetchMedia(m, { queued = false } = {}) {
           parts = r.parts
           entry.mime = r.mime
           entry.size = r.size
-          const bin = atob(r.data)
-          const bytes = new Uint8Array(bin.length)
-          for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j)
-          chunks.push(bytes)
+          chunks.push(await fromBase64(r.data))
           entry.progress = (i + 1) / parts
           if (parts > 1) render()
         }
@@ -1036,6 +1080,37 @@ function fetchMedia(m, { queued = false } = {}) {
   return entry.promise
 }
 
+/** False once the frame refused a data: URL fetch: not tried again. */
+let dataFetch = true
+/** Base64 to bytes: the browser's own decoder, else through a data: URL (both far quicker than atob and a loop). */
+async function fromBase64(text) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(text)
+  try {
+    if (dataFetch) return new Uint8Array(await (await fetch(`data:application/octet-stream;base64,${text}`)).arrayBuffer())
+  } catch {
+    // A frame that may not fetch data: URLs.
+    dataFetch = false
+  }
+  const bin = atob(text)
+  const bytes = new Uint8Array(bin.length)
+  for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j)
+  return bytes
+}
+
+/**
+ * Files that download by themselves (newest pictures, GIFs) once their bubble comes near the
+ * screen: media key -> message, filled by each draw. Thumbnails show at once meanwhile.
+ */
+const autoMedia = new Map()
+function autoFetch(m) {
+  if (typeof IntersectionObserver !== 'function') {
+    void fetchMedia(m, { queued: true })
+    return null
+  }
+  autoMedia.set(mediaKey(m.id), m)
+  return mediaKey(m.id)
+}
+
 function trimMedia(keep) {
   for (const [k, v] of [...S.media.entries()].sort((a, b) => a[1].used - b[1].used)) {
     if (mediaBytes <= MEDIA_KEEP) break
@@ -1056,7 +1131,7 @@ function mediaOf(m) {
 
 function picture(m, auto) {
   const e = mediaOf(m)
-  if (!e && auto && m.media && m.media.size <= AUTO_BYTES) void fetchMedia(m, { queued: true })
+  const wanted = !e && auto && m.media && m.media.size <= AUTO_BYTES ? autoFetch(m) : null
   const src = e?.state === 'ready' ? e.url : m.thumb
   const w = m.media?.width || 4
   const hgt = m.media?.height || 3
@@ -1066,6 +1141,7 @@ function picture(m, auto) {
     {
       class: `picture${sticker ? ' sticker' : ''}${e?.state === 'ready' ? '' : ' blur'}`,
       style: sticker ? '' : `aspect-ratio:${w} / ${hgt}`,
+      'data-auto': wanted,
       'aria-label': sticker ? 'Sticker' : 'Open photo',
       onclick: () => (sticker ? undefined : openLightbox(m))
     },
@@ -1084,7 +1160,7 @@ const PLAY_WAIT_MS = 60_000
 
 function video(m, autoplay) {
   const e = mediaOf(m)
-  if (!e && autoplay && m.media && m.media.size <= AUTO_BYTES) void fetchMedia(m, { queued: true })
+  const wanted = !e && autoplay && m.media && m.media.size <= AUTO_BYTES ? autoFetch(m) : null
   const w = m.media?.width || 16
   const hgt = m.media?.height || 9
   const round = Boolean(m.media?.round)
@@ -1103,6 +1179,7 @@ function video(m, autoplay) {
     {
       class: `picture blur clip${round ? ' round' : ''}`,
       style: round ? '' : `aspect-ratio:${w} / ${hgt}`,
+      'data-auto': wanted,
       'aria-label': round ? 'Play video message' : 'Play video',
       onclick: () => {
         playWhenReady = { key: mediaKey(m.id), at: Date.now() }
@@ -2351,7 +2428,7 @@ function page(head, body, foot) {
 function onScroll(e) {
   const el = e.target
   if (S.nav.screen === 'chat' && S.chat) S.chat.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-  if (S.nav.screen === 'chat' && el.scrollTop < 60 && S.chat?.more && !S.chat.older && S.chat.loaded && !S.chat.askedPhone) void loadOlder()
+  if (S.nav.screen === 'chat' && el.scrollTop < 60 && S.chat?.more && !S.chat.older && S.chat.synced && !S.chat.askedPhone) void loadOlder()
 }
 
 function confirmBox() {
@@ -2407,6 +2484,9 @@ function autoGrow(el) {
 }
 
 let lastScreen = null
+/** Draws more chat rows when the home list nears its end; asks for files near the screen. */
+let rowsObserver = null
+let mediaObserver = null
 const stickObserver =
   typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => {
@@ -2425,6 +2505,7 @@ function render() {
   const same = where === lastScreen
   const kept = new Map()
   if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
+  autoMedia.clear()
   const next = screen()
   const modals = [forwardBox(), lightbox(), confirmBox()].filter(Boolean)
   const layers = [next, ...modals, toastBox()].filter(Boolean)
@@ -2445,7 +2526,8 @@ function render() {
       target.scrollIntoView({ block: 'center' })
       S.scroll = null
     } else if (S.scroll?.to) {
-      if (S.chat?.loaded) S.scroll = null
+      // Not in what the cache showed: wait for the worker's copy.
+      if (S.chat?.synced) S.scroll = null
       if (same) body.scrollTop = scroll
     } else if (S.scroll === 'older' && same) {
       body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
@@ -2462,6 +2544,7 @@ function render() {
   stickObserver?.disconnect()
   const list = S.nav.screen === 'chat' ? root.querySelector('.messages') : null
   if (list) stickObserver?.observe(list)
+  watchNear(body)
   if (key) {
     const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
     if (again && again !== document.activeElement) {
@@ -2472,6 +2555,45 @@ function render() {
         } catch {}
       }
     }
+  }
+}
+
+/** Watches, inside the scrolled body, the end of the chat list and the files that download by themselves. */
+function watchNear(body) {
+  rowsObserver?.disconnect()
+  mediaObserver?.disconnect()
+  rowsObserver = mediaObserver = null
+  if (!body || typeof IntersectionObserver !== 'function') return
+  const more = body.querySelector('[data-k="more-rows"]')
+  if (more) {
+    rowsObserver = new IntersectionObserver(
+      (entries, obs) => {
+        if (!entries.some((e) => e.isIntersecting)) return
+        obs.disconnect()
+        S.rows += ROWS_STEP
+        render()
+      },
+      { root: body, rootMargin: '800px 0px' }
+    )
+    rowsObserver.observe(more)
+  }
+  if (autoMedia.size) {
+    const wanted = new Map(autoMedia)
+    // One to two screens ahead: scrolled into view, the picture is (nearly) there.
+    mediaObserver = new IntersectionObserver(
+      (entries, obs) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue
+          obs.unobserve(e.target)
+          const k = e.target.dataset.auto
+          const m = wanted.get(k)
+          // Still the chat it was drawn for.
+          if (m && S.chat && k === mediaKey(m.id)) void fetchMedia(m, { queued: true })
+        }
+      },
+      { root: body, rootMargin: '1500px 0px' }
+    )
+    for (const el of body.querySelectorAll('[data-auto]')) mediaObserver.observe(el)
   }
 }
 
@@ -2611,7 +2733,6 @@ function onMessages(acct, chat, messages, fresh) {
   if (acct !== S.nav.acct || S.chat?.id !== chat) return
   const before = S.chat.messages.length
   S.chat.messages = merge(S.chat.messages, messages)
-  S.names = { ...S.names }
   if (fresh && S.chat.messages.length > before && document.visibilityState === 'visible' && S.nav.screen === 'chat') markRead()
   render()
 }

@@ -14,9 +14,10 @@ const { linkId } = await f.request('link.start', {})
 const u = await got
 console.log('QR', u.qr.size, 'x', u.qr.size, 'linkId', linkId === u.linkId)
 await f.request('link.cancel', { linkId })
-// The bundled voice encoder (plain JS Opus) works outside the build folder.
+// The bundled voice encoder (plain JS Opus, only in the encoding thread's bundle) works outside the build folder.
 const tone = Float32Array.from({ length: 48000 }, (_, i) => Math.sin(i / 10) * 0.3)
-const voice = mod.encodeVoice(tone, 48000)
+const { encodeVoice } = await import(new URL('../dist/voice-worker.mjs', import.meta.url))
+const voice = encodeVoice(tone, 48000)
 console.log('voice', voice.audio.toString('ascii', 0, 4), voice.seconds, 's', voice.waveform.length, 'bars')
 // The same in the bundled encoding thread, as the worker runs it.
 const { Worker } = await import('node:worker_threads')

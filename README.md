@@ -106,7 +106,7 @@ without a voice message. Only voice messages (Ogg Opus, what WhatsApp records) c
   - Windows: `%APPDATA%\whatsapp-orca\`
 - Files once downloaded (pictures, stickers, voices, videos, documents): sealed files in the
   account's `media/` folder, up to 1 GB per account (the least used go first past that). Opening a
-  chat again shows them without a download. They also stay in memory while used (up to 200 MB in
+  chat again shows them without a download. They also stay in memory while used (up to 32 MB in
   the worker, 150 MB in the panel).
 - Profile pictures: one sealed file per account. They show at once from it; a picture is asked
   again in the background after 3 days ("no picture" after 1 day).
@@ -146,6 +146,8 @@ keys), so every account must be linked again.
 - `src/notes.ts`, `src/notify.ts`: what a notification says and when there is none; native
   notifications with alerter (`notify.ts` is shared by the Orca plugins, copied as it is).
 - `src/stt.ts`, `src/stt-worker.ts`: the transcription thread (Ogg Opus decoding, Whisper).
+- `src/voice.ts`, `src/voice-encode.ts`, `src/voice-worker.ts`: recording on macOS, and the
+  encoding thread (Ogg Opus, only in `dist/voice-worker.mjs`).
 - `panel/`: the screens, plain DOM in Orca's sandboxed frame, coloured from the `--orca-*` theme.
   The frame has no network: files come from the worker in pieces of 600 KB, uploads go to it in
   pieces of 45 KB (Orca caps a panel request at 66,560 bytes). Orca also lets a panel send at most 600

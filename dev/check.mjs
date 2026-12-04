@@ -358,6 +358,48 @@ await page.click('.picture.clip.round')
 await page.waitForSelector('.round-video video')
 await snap('9b-video-message')
 
+// A chat seen before shows at once from the panel's memory while the worker's copy loads.
+await page.click('[aria-label="Back"]')
+await page.waitForSelector('.chat-item >> text=Sofia')
+await page.evaluate(() => {
+  const real = window.orca.plugin.request
+  window.orca.plugin.request = (name, input) => (name === 'messages.load' ? new Promise((r) => setTimeout(r, 1500)).then(() => real(name, input)) : real(name, input))
+})
+await page.click('.chat-item >> text=Sofia')
+await page.waitForTimeout(300)
+if (!(await page.isVisible('text=Thanks for the review!'))) fail('a chat seen before did not show at once')
+if (await page.isVisible('.messages .skeleton')) fail('a chat seen before showed the loading rows')
+await page.waitForTimeout(1500)
+if (!(await page.isVisible('text=Thanks for the review!'))) fail('the cached chat lost its messages after the load')
+await page.click('[aria-label="Back"]')
+// Cleared meanwhile (on the phone): the worker's copy replaces what the cache showed.
+await page.evaluate(() => (history['15550000003@s.whatsapp.net'] = [msg('f2', '15550000003@s.whatsapp.net', 1, 'Starting over')]))
+await page.click('.chat-item >> text=Sofia')
+await page.waitForSelector('.msg >> text=Starting over')
+if (await page.isVisible('.msg >> text=Thanks for the review!')) fail('a message gone from the chat stayed from the cache')
+await page.click('[aria-label="Back"]')
+
+// Hundreds of chats: the first rows are drawn, more as the list scrolls; search looks at all.
+await page.evaluate(() => {
+  window.__manyChats = 400
+  window.__emit('chats.changed', { acct: 'a1' })
+})
+await page.waitForSelector('.chat-item >> text=Contact 0')
+const drawnRows = () => page.locator('.chat-item').count()
+const first = await drawnRows()
+if (first < 100 || first > 200) fail('rows drawn at first: ' + first)
+for (let i = 0; i < 5; i++) {
+  await page.evaluate(() => {
+    const b = document.querySelector('[data-k="body"]')
+    b.scrollTop = b.scrollHeight
+  })
+  await page.waitForTimeout(150)
+}
+if ((await drawnRows()) < 400) fail('rows did not grow on scroll: ' + (await drawnRows()))
+await page.fill('[aria-label="Search chats"]', 'Contact 399')
+await page.waitForSelector('.chat-item >> text=Contact 399')
+await page.fill('[aria-label="Search chats"]', '')
+
 if (errors.length) fail('page errors: ' + errors.join(' | '))
 console.log(process.exitCode ? 'DONE with failures' : 'ALL OK')
 await browser.close()

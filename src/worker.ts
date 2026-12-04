@@ -2,7 +2,7 @@
 // account, answers the panel's requests and posts what changes.
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AnyMessageContent, WAMessage } from 'baileys'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
@@ -12,7 +12,7 @@ import { BURST_MAX, BURST_MS, createBadge, noteFor, quietReason, unreadChats } f
 import { createNotifier, openInOrca } from './notify.ts'
 import type { Notifier, NotifierOptions } from './notify.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
-import { Session } from './session.ts'
+import { keepVersionIn, Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
 import { AvatarDisk, MediaDisk } from './cache.ts'
@@ -26,7 +26,10 @@ const LIST_KEY = 'accounts'
 export const PART_BYTES = 600 * 1024
 /** The panel's save dialog takes up to 64 MiB. */
 export const MEDIA_MAX = 64 * 1024 * 1024
-const MEDIA_CACHE = 200 * 1024 * 1024
+/** Files kept in memory for the panel's pieces; the least used go past this (they stay on disk). */
+const MEDIA_CACHE = 32 * 1024 * 1024
+/** A file used this recently is not taken out of memory (its next piece is coming). */
+const MEDIA_BUSY_MS = 10_000
 /** Downloaded files kept on disk per account; the least used go past this. */
 const MEDIA_DISK = 1024 * 1024 * 1024
 /** A profile picture is asked again after 3 days; "no picture" after 1 day. */
@@ -65,9 +68,6 @@ export function phoneLabel(jid: string): string {
   return /^\d{6,}$/.test(d) ? `+${d}` : d
 }
 
-/** For the isolated bundle check (dev/smoke.mjs): the voice encoder as bundled. */
-export { encodeVoice } from './voice.ts'
-
 let shutdown: (() => Promise<void>) | null = null
 let notifier: Notifier | null = null
 /** Tests keep notifications off alerter, also on a Mac that has it. Call before activate. */
@@ -88,6 +88,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const sessions = new Map<string, Session>()
   const links = new Map<string, { session: Session; key: string; done: boolean }>()
   const transcriber = new Transcriber(root, new URL('./stt-worker.mjs', import.meta.url), log)
+  keepVersionIn(join(root, 'wa-version.json'))
   /** The chat each visible panel shows: no notification for it, its new messages count as read. */
   const focus = new Map<string, { acct: string; chat: string; at: number }>()
   /** Native notifications on a Mac with alerter (a click opens the chat), else Orca's own. */
@@ -259,7 +260,15 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
       },
       chats: () => {
-        later(`chats.${acct}`, 500, () => orca.panels.post('chats.changed', { acct }))
+        later(`chats.${acct}`, 500, () => {
+          // Posted only when the list the panel shows changed (a contact's new pushName often does not).
+          const s = sessions.get(acct)
+          const rows = s ? chatList(s) : []
+          const shown = s ? createHash('sha1').update(JSON.stringify([rows, names(s, rows.map((r) => r.last?.from))])).digest('base64') : ''
+          if (s && listSent.get(acct) === shown) return
+          listSent.set(acct, shown)
+          orca.panels.post('chats.changed', { acct })
+        })
         badgeLater()
       },
       messages: (chat, msgs, fresh) => queueMessages(acct, chat, msgs, fresh),
@@ -271,6 +280,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
   }
+
+  /** Per account, a digest of the chat list as last posted. */
+  const listSent = new Map<string, string>()
 
   async function startAll(): Promise<void> {
     for (const s of await saved()) {
@@ -329,6 +341,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function forget(acct: string): Promise<void> {
     const s = sessions.get(acct)
     sessions.delete(acct)
+    listSent.delete(acct)
     const d = disks.get(acct)
     disks.delete(acct)
     d?.avatars.cancel()
@@ -416,6 +429,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // ---------- media ----------
 
+  /** In the order used: the least used first. `at`: last used. */
   const media = new Map<string, { buf: Buffer; mime: string; at: number }>()
   let mediaBytes = 0
   function dropMedia(k: string) {
@@ -427,9 +441,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   function remember(k: string, entry: { buf: Buffer; mime: string; at: number }) {
     media.set(k, entry)
     mediaBytes += entry.buf.length
-    for (const [key, v] of [...media.entries()].sort((a, b) => a[1].at - b[1].at)) {
+    for (const [key, v] of media) {
       if (mediaBytes <= MEDIA_CACHE) break
-      if (key !== k) {
+      // A file read in pieces right now (a video, a save) stays: else each piece reads it whole again.
+      if (key !== k && Date.now() - v.at > MEDIA_BUSY_MS) {
         mediaBytes -= v.buf.length
         media.delete(key)
       }
@@ -440,7 +455,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const k = `${s.id}/${chat}/${id}`
     const hit = media.get(k)
     if (hit) {
+      // Used now: to the end of the order.
       hit.at = Date.now()
+      media.delete(k)
+      media.set(k, hit)
       return hit
     }
     let p = loadingMedia.get(k)
@@ -565,10 +583,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
-  orca.panels.handle('chats.list', async ({ acct }) => {
-    const s = session(acct)
+  /** The chat list as the panel shows it, newest first (pinned on top). */
+  function chatList(s: Session): ChatRow[] {
     const now = Date.now() / 1000
-    const rows: ChatRow[] = Object.values(s.store.meta.chats)
+    return Object.values(s.store.meta.chats)
       .filter((c) => c.t > 0 || c.id.endsWith('@g.us'))
       .filter((c) => !c.id.endsWith('@broadcast') && !c.id.endsWith('@newsletter'))
       .map((c) => ({
@@ -584,9 +602,17 @@ export default function activate(orca: OrcaWorkerApi): void {
         last: c.last ? { fromMe: c.last.fromMe, from: c.last.from, text: c.last.text.slice(0, 200), kind: c.last.kind } : null
       }))
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (s.store.meta.chats[b.id].pinned - s.store.meta.chats[a.id].pinned) || b.t - a.t)
+  }
+
+  orca.panels.handle('chats.list', async ({ acct }) => {
+    const s = session(acct)
     // Thousands of chats: the oldest go, so the answer stays under Orca's 1 MiB.
-    let shown = rows
-    const answer = () => ({ chats: shown, names: names(s, shown.flatMap((r) => [r.id, r.last?.from])), me: s.me })
+    let shown = chatList(s)
+    // A chat's own name is in its row: `names` holds only the other senders of the last lines.
+    const answer = () => {
+      const ids = new Set(shown.map((r) => r.id))
+      return { chats: shown, names: names(s, shown.map((r) => r.last?.from).filter((j) => j && !ids.has(j))), me: s.me }
+    }
     while (shown.length > 50 && bytes(answer()) > ANSWER_BYTES) shown = shown.slice(0, Math.floor(shown.length * 0.8))
     return answer()
   })

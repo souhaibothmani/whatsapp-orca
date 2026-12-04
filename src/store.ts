@@ -68,7 +68,8 @@ export class Store {
   ) {
     this.metaWriter = new Debounced(
       () => writeSealed(join(dir, 'meta.enc'), key, JSON.stringify(this.meta)),
-      1000,
+      // It changes with every contact and message: written at most every 3 s (stop writes it at once).
+      3000,
       (e) => log(`chat list not saved: ${e.message}`)
     )
   }
@@ -140,12 +141,7 @@ export class Store {
     let p = this.loading.get(chat)
     if (!p) {
       p = (async () => {
-        await this.leaving.get(chat)
-        const text = await readSealed(this.chatPath(chat), this.key).catch((e) => {
-          this.log(`messages not read: ${(e as Error).message}`)
-          return null
-        })
-        const list = text ? (JSON.parse(text, BufferJSON.reviver) as WAMessage[]) : []
+        const list = await this.readList(chat)
         const entry: ChatFile = {
           list,
           used: Date.now(),
@@ -157,7 +153,8 @@ export class Store {
         }
         this.open.set(chat, entry)
         this.loading.delete(chat)
-        await this.evict()
+        // Not waited for: a chat read again later waits for its own last write (`leaving`).
+        this.evict()
         return entry
       })()
       this.loading.set(chat, p)
@@ -165,7 +162,18 @@ export class Store {
     return p
   }
 
-  private async evict(): Promise<void> {
+  /** The messages on disk, after a last write still running. */
+  private async readList(chat: string): Promise<WAMessage[]> {
+    await this.leaving.get(chat)
+    const text = await readSealed(this.chatPath(chat), this.key).catch((e) => {
+      this.log(`messages not read: ${(e as Error).message}`)
+      return null
+    })
+    return text ? (JSON.parse(text, BufferJSON.reviver) as WAMessage[]) : []
+  }
+
+  /** Takes the least used chats out of memory; their last writes run on (see `leaving`). */
+  private evict(): void {
     if (this.open.size <= OPEN_CHATS) return
     const old = [...this.open.entries()].sort((a, b) => a[1].used - b[1].used).slice(0, this.open.size - OPEN_CHATS)
     for (const [chat, f] of old) {
@@ -174,13 +182,18 @@ export class Store {
         if (this.leaving.get(chat) === done) this.leaving.delete(chat)
       })
       this.leaving.set(chat, done)
-      await done
     }
   }
 
   /** The chat's messages, oldest first. */
   async messages(chat: string): Promise<WAMessage[]> {
     return (await this.file(chat)).list
+  }
+
+  /** The chat's messages, only to read (search): a chat not in memory is not kept there. */
+  async peek(chat: string): Promise<WAMessage[]> {
+    const hit = this.open.get(chat) ?? (await this.loading.get(chat))
+    return hit ? hit.list : this.readList(chat)
   }
 
   async find(chat: string, id: string): Promise<WAMessage | undefined> {
@@ -238,15 +251,17 @@ export class Store {
     const f = this.open.get(chat)
     f?.writer.cancel()
     this.open.delete(chat)
+    // A last write still running would bring the file back.
+    await this.leaving.get(chat)
     await rm(this.chatPath(chat), { force: true })
   }
 
-  /** Every chat's messages, one chat at a time (for search). */
+  /** Every chat's messages, one chat at a time (for search): read only, the open chats stay in memory. */
   async *allMessages(): AsyncGenerator<[string, WAMessage[]]> {
     const ids = Object.values(this.meta.chats)
       .sort((a, b) => b.t - a.t)
       .map((c) => c.id)
-    for (const id of ids) yield [id, await this.messages(id)]
+    for (const id of ids) yield [id, await this.peek(id)]
   }
 
   async flush(): Promise<void> {
@@ -260,7 +275,7 @@ export class Store {
     const writers = [this.metaWriter, ...[...this.open.values()].map((f) => f.writer)]
     for (const w of writers) w.cancel()
     // A write already running finishes first (flush with nothing pending only waits for it).
-    await Promise.all(writers.map((w) => w.flush()))
+    await Promise.all([...writers.map((w) => w.flush()), ...this.leaving.values()])
     this.open.clear()
     await rm(this.dir, { recursive: true, force: true })
   }

@@ -151,6 +151,66 @@ test('store: order, cap, LID merge, persistence, destroy', async () => {
   assert.deepEqual(logs, [])
 })
 
+test('store: search reads without keeping chats in memory; a chat out of memory reads its last write', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wa-peek-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const s = new Store(dir, key, () => undefined)
+  const jid = (i) => `1555100${String(i).padStart(4, '0')}@s.whatsapp.net`
+  for (let i = 0; i < 50; i++) {
+    s.chat(jid(i)).t = i
+    await s.add(jid(i), [wa(`m${i}`, { conversation: `hello ${i}` })])
+  }
+  // The first 40 used last: they are the ones in memory, the other 10 only on disk.
+  for (let i = 0; i < 40; i++) await s.messages(jid(i))
+  const open = [...s.open.keys()].sort()
+  assert.equal(open.length, 40)
+  const seen = []
+  for await (const [chat, list] of s.allMessages()) seen.push([chat, list.length])
+  assert.equal(seen.length, 50)
+  assert.ok(seen.every(([, n]) => n === 1))
+  assert.deepEqual([...s.open.keys()].sort(), open, 'search kept no new chat in memory')
+  // A chat that leaves memory with a write pending: read at once again, it has that write.
+  await s.add(jid(0), [wa('late', { conversation: 'late' }, { messageTimestamp: 1_800_000_000 })])
+  await new Promise((r) => setTimeout(r, 5))
+  for (let i = 1; i < 50; i++) await s.messages(jid(i))
+  assert.equal(s.open.has(jid(0)), false, 'the chat left memory')
+  assert.deepEqual((await s.messages(jid(0))).map((m) => m.key.id), ['m0', 'late'])
+  assert.deepEqual((await s.peek(jid(1))).map((m) => m.key.id), ['m1'])
+  await s.destroy()
+})
+
+test('WhatsApp Web version: the one that worked connects at once; a refused one is asked again', async () => {
+  const { keepVersionIn, waVersion, versionWorked, versionRefused } = await import('../src/session.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wa-version-'))
+  const file = join(dir, 'wa-version.json')
+  // Nothing kept: the ask decides, and a connect that opens keeps it.
+  keepVersionIn(file, async () => ({ version: [2, 3000, 10], isLatest: true }))
+  assert.deepEqual(await waVersion(), [2, 3000, 10])
+  await versionWorked([2, 3000, 10])
+  assert.equal(await readFile(file, 'utf8'), '[2,3000,10]')
+  // The next start: an ask that never answers does not hold the connect.
+  let asked = 0
+  keepVersionIn(file, () => (asked++, new Promise(() => undefined)))
+  const t = Date.now()
+  assert.deepEqual(await waVersion(), [2, 3000, 10])
+  assert.ok(Date.now() - t < 1000)
+  assert.equal(asked, 1, 'asked in the background')
+  // A new link waits for the ask (a refused version would end the link).
+  keepVersionIn(file, async () => ({ version: [2, 3000, 12], isLatest: true }))
+  assert.deepEqual(await waVersion(true), [2, 3000, 12])
+  // A newer answer is used on the next connect.
+  keepVersionIn(file, async () => ({ version: [2, 3000, 11], isLatest: false }))
+  assert.deepEqual(await waVersion(), [2, 3000, 10])
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(await waVersion(), [2, 3000, 11])
+  // 405: the kept version goes, the next connect waits for a new ask.
+  await versionRefused()
+  await assert.rejects(readFile(file))
+  assert.deepEqual(await waVersion(), [2, 3000, 11])
+  keepVersionIn(null)
+  await rm(dir, { recursive: true })
+})
+
 test('auth: keys survive a restart, app-state keys come back as protos', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wa-auth-'))
   const key = Buffer.from(newKey(), 'base64')
@@ -211,7 +271,8 @@ test('view once: hidden, not forwardable', () => {
 })
 
 test('voice: WAV -> Ogg Opus that decodes back, with bars and length', async () => {
-  const { parseWav, encodeVoice, isSilent } = await import('../src/voice.ts')
+  const { parseWav, isSilent } = await import('../src/voice.ts')
+  const { encodeVoice } = await import('../src/voice-encode.ts')
   const { OggOpusDecoder } = await import('ogg-opus-decoder')
   // 2 s of a 440 Hz tone at 48 kHz, louder in the second half.
   const rate = 48000

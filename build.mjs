@@ -77,8 +77,11 @@ const result = await build({
   },
   logLevel: 'warning',
   legalComments: 'none',
-  // Not minified: readable in a review, and no mangled names that look like API keys to secret scanners.
-  minify: false,
+  // Spaces and syntax only: smaller and faster to load. Names are kept: readable in a review, and no
+  // mangled names that look like API keys to secret scanners.
+  minifyWhitespace: true,
+  minifySyntax: true,
+  minifyIdentifiers: false,
   metafile: true
 })
 

@@ -12,7 +12,7 @@ import makeWASocket, {
   WAMessageStubType
 } from 'baileys'
 import type { AnyMessageContent, Chat, Contact, GroupMetadata, WAMessage, WAMessageKey, WASocket } from 'baileys'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import pino from 'pino'
 import { Writable } from 'node:stream'
 import { loadAuth } from './auth.ts'
@@ -39,13 +39,36 @@ export type SessionHooks = {
   mediaGone(chat: string, id: string): void
 }
 
+type Version = [number, number, number]
+const isVersion = (v: unknown): v is Version => Array.isArray(v) && v.length === 3 && v.every((n) => Number.isInteger(n) && n >= 0)
+
+/** The file with the last version that connected: the next start connects with it at once. */
+let versionFile: string | null = null
+let askLatest: () => Promise<{ version: number[]; isLatest?: boolean }> = fetchLatestBaileysVersion
+let savedVersion: Promise<Version | undefined> | null = null
+let versionAsk: Promise<Version | undefined> | null = null
+/** The version WhatsApp Web has now, once the ask answered. */
+let latestVersion: Version | undefined
+
+/** Where to keep the version that worked (the worker's data folder). Tests pass their own ask. */
+export function keepVersionIn(path: string | null, ask?: typeof askLatest): void {
+  versionFile = path
+  askLatest = ask ?? fetchLatestBaileysVersion
+  savedVersion = null
+  versionAsk = null
+  latestVersion = undefined
+}
+
 /** WhatsApp Web's current version, asked once per worker life (5 s at most). */
-let versionAsk: Promise<[number, number, number] | undefined> | null = null
-function waVersion(): Promise<[number, number, number] | undefined> {
+function askVersion(): Promise<Version | undefined> {
   // Baileys does not pass a signal on to fetch: the 5 s limit is a race of our own.
   versionAsk ??= Promise.race([
-    fetchLatestBaileysVersion()
-      .then((v) => (v.isLatest !== undefined ? (v.version as [number, number, number]) : undefined))
+    askLatest()
+      .then((v) => {
+        const got = v.isLatest !== undefined && isVersion(v.version) ? v.version : undefined
+        if (got) latestVersion = got
+        return got
+      })
       // Baileys' own default version is used.
       .catch(() => undefined),
     new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000).unref())
@@ -53,8 +76,47 @@ function waVersion(): Promise<[number, number, number] | undefined> {
   return versionAsk
 }
 
+/**
+ * The version to connect with. The one that worked last time at once (the ask runs on in the
+ * background, for the next connect); with none kept, the ask (5 s at most).
+ */
+export async function waVersion(linking = false): Promise<Version | undefined> {
+  const ask = askVersion()
+  // A link fails on a refused version (no new try): it waits for the ask, the kept one only without an answer.
+  if (linking) {
+    const v = await ask
+    if (v) return v
+  }
+  savedVersion ??= versionFile
+    ? readFile(versionFile, 'utf8')
+        .then((text) => {
+          const v: unknown = JSON.parse(text)
+          return isVersion(v) ? v : undefined
+        })
+        .catch(() => undefined)
+    : Promise.resolve(undefined)
+  return latestVersion ?? (await savedVersion) ?? ask
+}
+
+/** A connect with this version opened: kept for the next start. */
+export async function versionWorked(v: Version | undefined): Promise<void> {
+  if (!v || !versionFile || JSON.stringify(await savedVersion) === JSON.stringify(v)) return
+  savedVersion = Promise.resolve(v)
+  await writeFile(versionFile, JSON.stringify(v)).catch(() => undefined)
+}
+
+/** WhatsApp refused the version (405): neither the kept one nor the last answer is used again. */
+export async function versionRefused(): Promise<void> {
+  versionAsk = null
+  latestVersion = undefined
+  savedVersion = Promise.resolve(undefined)
+  if (versionFile) await rm(versionFile, { force: true }).catch(() => undefined)
+}
+
 const BACKOFF = [1000, 2000, 5000, 10_000, 30_000, 60_000]
 const GROUP_TTL = 10 * 60_000
+/** Every group is asked again on a reconnect only after this long. */
+const GROUPS_EVERY = 15 * 60_000
 
 export class Session {
   sock: WASocket | null = null
@@ -86,6 +148,8 @@ export class Session {
     this.syncQuiet.unref?.()
   }
   private generation = 0
+  /** The WhatsApp Web version of the last connect. */
+  private version: Version | undefined
 
   constructor(
     readonly id: string,
@@ -153,8 +217,9 @@ export class Session {
     if (this.stopped || !this.auth) return
     const gen = ++this.generation
     this.setStatus('connecting')
-    const version = await waVersion()
+    const version = await waVersion(!this.registered)
     if (this.stopped || gen !== this.generation) return
+    this.version = version
     const logger = this.logger()
     const sock = makeWASocket({
       auth: this.auth.state,
@@ -195,6 +260,7 @@ export class Session {
       if (u.connection === 'open') {
         this.failures = 0
         this.setStatus('open')
+        void versionWorked(this.version)
         // Old wrong filing repaired, and chats still under a LID get their number when WhatsApp knows it.
         void this.repairSelfChat()
           .then(() => this.learnLids(Object.keys(this.store.meta.chats).filter((id) => id.endsWith('@lid'))))
@@ -257,7 +323,7 @@ export class Session {
     this.sock = null
     if (this.stopped) return
     // 405: WhatsApp refused the client version; ask for the current one on the next connect.
-    if (code === 405) versionAsk = null
+    if (code === 405) void versionRefused()
     if (code === DisconnectReason.loggedOut) {
       this.setStatus('loggedOut')
       this.hooks.ended('loggedOut')
@@ -663,10 +729,15 @@ export class Session {
     return this.groupMeta.get(jid)
   }
 
-  /** Names and members of every group, once per connection. */
+  /** When every group was last loaded. */
+  private groupsAt = 0
+  /** Groups being asked now: one ask per group at a time. */
+  private groupAsks = new Map<string, Promise<GroupMeta>>()
+
+  /** Names and members of every group, on a connect (not again within GROUPS_EVERY). */
   private async loadGroups(): Promise<void> {
     const sock = this.sock
-    if (!sock) return
+    if (!sock || Date.now() - this.groupsAt < GROUPS_EVERY) return
     try {
       const all = await sock.groupFetchAllParticipating()
       for (const g of Object.values(all)) {
@@ -678,6 +749,7 @@ export class Session {
         const mine = (g.participants ?? []).find((p) => this.store.canon(p.phoneNumber || p.id) === this.me || p.id === this.auth?.state.creds.me?.lid?.replace(/:\d+@/, '@'))
         c.readOnly = !!g.announce && !mine?.admin
       }
+      this.groupsAt = Date.now()
       this.store.touch()
       this.hooks.chats()
     } catch (e) {
@@ -685,14 +757,27 @@ export class Session {
     }
   }
 
+  /** A group's name and members: the kept ones at once (an old copy is asked again in the background). */
   async group(jid: string): Promise<GroupMeta> {
     const known = this.store.meta.groups[jid]
-    if (known && Date.now() - known.at < GROUP_TTL) return known
-    const g = await this.ready().groupMetadata(jid)
-    this.groupMeta.set(jid, g)
-    this.store.meta.groups[jid] = this.toGroupMeta(g)
-    this.store.touch()
-    return this.store.meta.groups[jid]
+    if (!known) return this.askGroup(jid)
+    if (Date.now() - known.at >= GROUP_TTL && this.status === 'open') void this.askGroup(jid).catch((e) => this.log(`group not loaded: ${(e as Error).message}`))
+    return known
+  }
+
+  private askGroup(jid: string): Promise<GroupMeta> {
+    let p = this.groupAsks.get(jid)
+    if (!p) {
+      p = (async () => {
+        const g = await this.ready().groupMetadata(jid)
+        this.groupMeta.set(jid, g)
+        this.store.meta.groups[jid] = this.toGroupMeta(g)
+        this.store.touch()
+        return this.store.meta.groups[jid]
+      })().finally(() => this.groupAsks.delete(jid))
+      this.groupAsks.set(jid, p)
+    }
+    return p
   }
 
   // ---------- actions ----------

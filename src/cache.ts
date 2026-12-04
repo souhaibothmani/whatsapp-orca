@@ -116,7 +116,8 @@ export class AvatarDisk {
   ) {
     this.writer = new Debounced(
       async () => writeSealed(this.path, this.key, JSON.stringify(Object.fromEntries(this.map ?? []))),
-      5000,
+      // Up to 2000 pictures in one file: written at most every 30 s (and at stop).
+      30_000,
       (e) => log(`profile pictures not saved: ${e.message}`)
     )
   }
@@ -139,11 +140,12 @@ export class AvatarDisk {
   async set(jid: string, d: string | null): Promise<void> {
     const map = await this.load()
     if (this.gone) return
+    // Set last, so the map stays in the order asked: the oldest asked come first.
     map.delete(jid)
     map.set(jid, { d, at: Date.now() })
-    if (map.size > AVATARS_MAX) {
-      const old = [...map.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, map.size - AVATARS_MAX)
-      for (const [k] of old) map.delete(k)
+    for (const k of map.keys()) {
+      if (map.size <= AVATARS_MAX) break
+      map.delete(k)
     }
     this.writer.mark()
   }
