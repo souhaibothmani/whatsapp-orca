@@ -37,6 +37,8 @@ here. The phone stays the main device.
      has deleted arrives without its file. "View once" messages are shown only as a line here: they
      open, and stay, on the phone.
      Arrow Up in the empty box edits your last message (within 15 minutes).
+     **Copy message** puts the sender (and number), chat, date, text and, on a Mac, the file itself
+     (photo, video, voice, document, sticker; up to 64 MB) on the clipboard; elsewhere the text only.
    - **Voice messages out** (macOS): with the box empty the microphone shows where Send is, as in
      WhatsApp. Click it to record: a red dot, the time and the live level show; the bin (or Esc)
      throws the recording away, the arrow sends it as a real voice message (Ogg Opus with its sound

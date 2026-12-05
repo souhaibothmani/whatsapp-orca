@@ -16,6 +16,8 @@ import { keepVersionIn, Session } from './session.ts'
 import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
 import { AvatarDisk, MediaDisk } from './cache.ts'
+import { clearCopies, copyToClipboard } from './clip.ts'
+import { copyMessage } from './copymsg.ts'
 import { isSilent, parseWav, record } from './voice.ts'
 import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
@@ -85,6 +87,8 @@ export async function deactivate(): Promise<void> {
 export default function activate(orca: OrcaWorkerApi): void {
   const log = (m: string) => orca.log(m)
   const root = dataRoot()
+  // Files copied more than a day ago go, even when nobody copies again (they are not sealed).
+  void clearCopies(join(root, 'copies')).catch(() => undefined)
   const sessions = new Map<string, Session>()
   const links = new Map<string, { session: Session; key: string; done: boolean }>()
   const transcriber = new Transcriber(root, new URL('./stt-worker.mjs', import.meta.url), log)
@@ -703,6 +707,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!m.key.fromMe) bad('Only your own messages can be edited')
     await s.ready().sendMessage(chat, { text, edit: m.key })
     return { ok: true as const }
+  })
+
+  orca.panels.handle('message.copy', async ({ acct, chat, id }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !isId(id)) bad('chat and id are required')
+    chat = s.store.canon(chat)
+    const m = await s.keyOf(chat, id)
+    const msg = s.msg(chat, m)
+    if (msg.kind === 'deleted' || msg.kind === 'system') bad('This message cannot be copied')
+    const from = msg.fromMe ? s.me : msg.from
+    const known = from ? nameOf(s, from) : 'Unknown'
+    const who = {
+      // A sender with no name here: the name they set on their phone, as WhatsApp shows it.
+      sender: msg.fromMe ? 'You' : known === 'Unknown' && msg.pushName ? `~ ${msg.pushName}` : known,
+      phone: from?.endsWith('@s.whatsapp.net') ? phoneLabel(from) : null,
+      chat: nameOf(s, chat),
+      group: chat.endsWith('@g.us')
+    }
+    return copyMessage({ ...msg, viewOnce: msg.viewOnce || isViewOnce(m.message) }, who, {
+      media: () => mediaOf(s, chat, id),
+      copy: (text, files) => copyToClipboard(text, files, join(dataRoot(), 'copies')),
+      log
+    })
   })
 
   orca.panels.handle('chat.read', async ({ acct, chat }) => {

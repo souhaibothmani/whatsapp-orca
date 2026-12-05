@@ -144,6 +144,12 @@ declare module 'orca' {
     'message.forward': { input: { acct: string; chat: string; id: string; to: string[] }; output: { sent: number; failed: string[] } }
     'message.delete': { input: { acct: string; chat: string; id: string }; output: { ok: true } }
     'message.edit': { input: { acct: string; chat: string; id: string; text: string }; output: { ok: true } }
+    /**
+     * Copies one message to the computer's clipboard: who, chat, date and time, text, and its file
+     * (macOS; up to 64 MB). `files`: files copied; `textOnly`: it has a file, only the text went;
+     * `reason`: why the file was left out.
+     */
+    'message.copy': { input: { acct: string; chat: string; id: string }; output: { files: number; textOnly: boolean; reason: string | null } }
     'chat.read': { input: { acct: string; chat: string }; output: { ok: true } }
     'chat.focus': { input: { acct: string; chat: string } | null; output: { ok: true } }
     'chat.start': { input: { acct: string; phone: string }; output: { chat: string } }

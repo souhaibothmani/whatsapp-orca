@@ -1723,6 +1723,18 @@ function lightbox() {
 
 // ---------- message actions ----------
 
+ICONS.clipboard = '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'
+
+/** The whole message on the computer's clipboard (who, chat, when, text, and its file on a Mac): the worker copies it. */
+async function copyMessage(m) {
+  try {
+    const r = await request('message.copy', { acct: S.nav.acct, chat: S.chat.id, id: m.id }, { timeoutMs: 110_000 })
+    toast(r.files ? 'Copied with the file' : r.textOnly ? `Copied (text only)${r.reason ? `: ${r.reason}` : ''}` : 'Copied')
+  } catch (err) {
+    toast(`Copy failed: ${err.message}`)
+  }
+}
+
 function actions(m) {
   if (m.kind === 'deleted') return null
   const chat = S.chat
@@ -1736,6 +1748,7 @@ function actions(m) {
     readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
     FORWARDABLE.has(m.kind) && !m.viewOnce ? iconButton('forward', 'Forward', () => openForward(m)) : null,
     m.text ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text) ? 'Copied' : 'Copy failed')) : null,
+    iconButton('clipboard', 'Copy message', () => void copyMessage(m)),
     canEdit ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     m.fromMe ? iconButton('trash', 'Delete for everyone', () => ((S.confirm = { text: 'Delete this message for everyone?', label: 'Delete', action: () => request('message.delete', { acct: S.nav.acct, chat: chat.id, id: m.id }) }), render())) : null,
     m.media ? iconButton('download', 'Save file', () => saveFile(m)) : null,

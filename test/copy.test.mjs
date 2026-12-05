@@ -1,0 +1,107 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { copyDate, copyFileName, copyMessage, copyText, extOf, mediaLine } from '../src/copymsg.ts'
+
+// Local times: the test reads the same in any time zone. All names and numbers are invented.
+const AT = new Date(2026, 11, 5, 19, 40)
+const T = Math.floor(AT.getTime() / 1000)
+const ROBIN = '15550000002@s.whatsapp.net'
+const msg = (x = {}) => ({
+  id: 'm1', fromMe: false, from: ROBIN, pushName: null, t: T, kind: 'text', text: '', thumb: null, media: null, quoted: null,
+  reactions: [], status: null, edited: false, forwarded: false, viewOnce: false, mentions: [], transcript: null, location: null, poll: null, ...x
+})
+const media = (x = {}) => ({ mime: 'image/jpeg', size: 1000, name: null, seconds: null, width: null, height: null, ...x })
+const inGroup = { sender: 'Robin Vale', phone: '+15550000002', chat: 'Family', group: true }
+
+test('copy text: sender, phone, chat, date, text, media line', () => {
+  assert.equal(copyDate(AT), 'Sat 5 Dec 2026, 19:40')
+  assert.equal(
+    copyText(msg({ kind: 'voice', media: media({ mime: 'audio/ogg; codecs=opus', seconds: 12 }), transcript: 'See you at eight.' }), inGroup),
+    'Robin Vale (+15550000002) in Family\nSat 5 Dec 2026, 19:40\n\n[voice message 0:12]\nTranscript: See you at eight.'
+  )
+  assert.equal(copyText(msg({ text: 'Dinner at eight?' }), inGroup), 'Robin Vale (+15550000002) in Family\nSat 5 Dec 2026, 19:40\n\nDinner at eight?')
+  // A caption, then the line that names the file.
+  assert.equal(copyText(msg({ kind: 'image', text: 'the view', media: media() }), inGroup).split('\n').slice(3).join('|'), 'the view|[photo]')
+  // Direct chat: no "in"; my own message says to whom. A number already in the name is not repeated.
+  assert.equal(copyText(msg({ text: 'hi' }), { sender: 'Robin Vale', phone: '+15550000002', chat: 'Robin Vale', group: false }).split('\n')[0], 'Robin Vale (+15550000002)')
+  assert.equal(copyText(msg({ text: 'hi', fromMe: true }), { sender: 'You', phone: '+15550000001', chat: 'Robin Vale', group: false }).split('\n')[0], 'You (+15550000001) to Robin Vale')
+  assert.equal(copyText(msg({ text: 'hi' }), { sender: '+15550000004 ~ Pat', phone: '+15550000004', chat: 'Family', group: true }).split('\n')[0], '+15550000004 ~ Pat in Family')
+  assert.equal(copyText(msg({ text: 'hi' }), { sender: '~ Pat', phone: null, chat: 'Family', group: true }).split('\n')[0], '~ Pat in Family')
+})
+
+test('media lines per kind', () => {
+  assert.equal(mediaLine(msg({ kind: 'video', media: media({ seconds: 70 }) })), '[video 1:10]')
+  assert.equal(mediaLine(msg({ kind: 'video', media: media({ seconds: 6, round: true }) })), '[video message 0:06]')
+  assert.equal(mediaLine(msg({ kind: 'document', media: media({ name: 'plan.pdf' }) })), '[document: plan.pdf]')
+  assert.equal(mediaLine(msg({ kind: 'sticker', media: media() })), '[sticker]')
+  assert.equal(mediaLine(msg({ kind: 'audio', media: media({ seconds: 3723 }) })), '[audio 1:02:03]')
+  assert.equal(mediaLine(msg({ kind: 'poll', text: 'Lunch?', poll: { name: 'Lunch?', options: ['Pizza', 'Sushi'] } })), '[poll]\n- Pizza\n- Sushi')
+  assert.equal(mediaLine(msg({ kind: 'location', location: { lat: 45.1, lng: 9.2, name: null } })), '[location: 45.1, 9.2]')
+  assert.equal(mediaLine(msg({ kind: 'unsupported', viewOnce: true })), '[view once message]')
+  assert.equal(mediaLine(msg({ text: 'x' })), null)
+})
+
+test('file names: a document keeps its name; others are chat + date + extension', () => {
+  assert.equal(copyFileName(msg({ kind: 'document', media: media({ name: 'Q4 plan.pdf', mime: 'application/pdf' }) }), 'Family'), 'Q4 plan.pdf')
+  assert.equal(copyFileName(msg({ kind: 'image', media: media() }), 'Family'), 'Family 2026-12-05 19.40.jpg')
+  assert.equal(copyFileName(msg({ kind: 'voice', media: media({ mime: 'audio/ogg; codecs=opus' }) }), 'Robin Vale'), 'Robin Vale 2026-12-05 19.40.ogg')
+  assert.equal(copyFileName(msg({ kind: 'sticker', media: media({ mime: 'image/webp' }) }), 'Family'), 'Family 2026-12-05 19.40.webp')
+  assert.equal(copyFileName(msg({ kind: 'document', media: media({ name: null, mime: 'application/zip' }) }), 'Family'), 'Family 2026-12-05 19.40.zip')
+  // WhatsApp's "Document" with no name gets an extension; a long name keeps its own.
+  assert.equal(copyFileName(msg({ kind: 'document', media: media({ name: 'Document', mime: 'application/pdf' }) }), 'Family'), 'Document.pdf')
+  const long = copyFileName(msg({ kind: 'document', media: media({ name: `${'a'.repeat(300)}.docx`, mime: 'application/octet-stream' }) }), 'Family')
+  assert.equal(long, `${'a'.repeat(170)}.docx`)
+  assert.equal(extOf('video/mp4'), 'mp4')
+  assert.equal(extOf('application/vnd.openxmlformats-officedocument.wordprocessingml.document'), 'bin')
+  assert.equal(extOf(''), 'bin')
+})
+
+/** The worker's copy with the file and the clipboard stood in for (no osascript in tests). */
+function deps(x = {}) {
+  const calls = []
+  return {
+    calls,
+    platform: 'darwin',
+    media: async () => ({ buf: new Uint8Array([1, 2, 3]), mime: 'image/jpeg' }),
+    copy: async (text, files) => (calls.push({ text, files }), { files: files.length > 0 }),
+    ...x
+  }
+}
+
+test('message.copy: the file goes with the text on a Mac', async () => {
+  const d = deps()
+  const r = await copyMessage(msg({ kind: 'image', text: 'the view', media: media() }), inGroup, d)
+  assert.deepEqual(r, { files: 1, textOnly: false, reason: null })
+  assert.equal(d.calls[0].files[0].name, 'Family 2026-12-05 19.40.jpg')
+  assert.deepEqual([...d.calls[0].files[0].data], [1, 2, 3])
+  assert.ok(d.calls[0].text.endsWith('the view\n[photo]'))
+})
+
+test('message.copy: text only, and why', async () => {
+  // Plain text: nothing to leave out.
+  assert.deepEqual(await copyMessage(msg({ text: 'hi' }), inGroup, deps()), { files: 0, textOnly: false, reason: null })
+  // Over 64 MB: no download at all.
+  let asked = 0
+  const big = deps({ media: async () => (asked++, { buf: new Uint8Array(1), mime: 'video/mp4' }) })
+  assert.deepEqual(await copyMessage(msg({ kind: 'video', media: media({ size: 65 * 1024 * 1024 }) }), inGroup, big), { files: 0, textOnly: true, reason: 'the file is over 64 MB' })
+  assert.equal(asked, 0)
+  assert.equal(big.calls[0].files.length, 0)
+  // Not a Mac: the text only, without downloading.
+  const linux = deps({ platform: 'linux', media: async () => (asked++, { buf: new Uint8Array(1), mime: 'x' }) })
+  assert.equal((await copyMessage(msg({ kind: 'voice', media: media() }), inGroup, linux)).reason, 'files are copied on macOS only')
+  assert.equal(asked, 0)
+  // The download fails, or is too slow.
+  const failed = deps({ media: async () => { throw new Error('gone from the server') } })
+  assert.deepEqual(await copyMessage(msg({ kind: 'document', media: media({ name: 'a.pdf' }) }), inGroup, failed), { files: 0, textOnly: true, reason: 'the file could not be downloaded' })
+  assert.equal(failed.calls.length, 1)
+  const slow = deps({ mediaMs: 20, media: () => new Promise(() => undefined) })
+  assert.equal((await copyMessage(msg({ kind: 'image', media: media() }), inGroup, slow)).reason, 'the file took too long to download')
+  // The clipboard took the text but not the file (osascript failed).
+  const noFiles = deps({ copy: async () => ({ files: false }) })
+  assert.deepEqual(await copyMessage(msg({ kind: 'sticker', media: media({ mime: 'image/webp' }) }), inGroup, noFiles), { files: 0, textOnly: true, reason: 'the file did not go on the clipboard' })
+})
+
+test('message.copy: no clipboard at all is an error', async () => {
+  const d = deps({ copy: async () => { throw Object.assign(new Error('No clipboard here.'), { code: 'unavailable' }) } })
+  await assert.rejects(copyMessage(msg({ text: 'hi' }), inGroup, d), /No clipboard here/)
+})

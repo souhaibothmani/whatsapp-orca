@@ -158,6 +158,31 @@ await page.waitForSelector('.toast >> text=Forwarded to 2 chats')
 const fwd = (await calls('message.forward')).at(-1)
 if (fwd?.id !== 'g9' || fwd.to.length !== 2) fail('forward: ' + JSON.stringify(fwd))
 
+// Copy message: from the hover bar, the worker copies it; the toast says what went.
+const copyFrom = async (sel) => {
+  await page.hover(`${sel} .bubble`, { force: true })
+  await page.click(`${sel} [aria-label="Copy message"]`, { force: true })
+}
+for (const [sel, id, said] of [
+  ['.msg:has-text("Screenshot of the error")', 'g4', 'Copied with the file'],
+  ['.msg:has(.player)', 'g5', 'Copied (text only): the file is over 64 MB'],
+  ['.msg:has-text("Fixed, redeploying now.")', 'g9', 'Copied']
+]) {
+  await copyFrom(sel)
+  await page.waitForSelector(`.toast >> text="${said}"`)
+  const c = (await calls('message.copy')).at(-1)
+  if (JSON.stringify(c) !== JSON.stringify({ acct: 'a1', chat: '120363000000000001@g.us', id })) fail('message.copy: ' + JSON.stringify(c))
+  if (sel.includes('Screenshot')) await snap('4c-copied')
+}
+// The worker fails (no clipboard): the toast says so.
+await page.evaluate(() => {
+  window.__request = window.orca.plugin.request
+  window.orca.plugin.request = async (n, i, o) => (n === 'message.copy' ? Promise.reject(new Error('No clipboard here.')) : window.__request(n, i, o))
+})
+await copyFrom('.msg:has-text("Fixed, redeploying now.")')
+await page.waitForSelector('.toast >> text="Copy failed: No clipboard here."')
+await page.evaluate(() => (window.orca.plugin.request = window.__request))
+
 // Emoji picker: the most used head it, under "Frequently used" (🙏 from the first-run analysis).
 await page.click('[aria-label="Emoji"]')
 await page.waitForSelector('.emoji-section >> text=Frequently used')
