@@ -2,6 +2,7 @@
 // (`orca.plugin.request` / `orca.plugin.on`), which holds the WhatsApp connections.
 // Screens: Link (QR or code) -> Chats -> Chat (with group info), and Search.
 import { keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
+import { installAccents } from './accent.js'
 import { openLink } from './links.js'
 import {
   QUICK_REACTIONS,
@@ -3244,3 +3245,6 @@ async function start() {
   })
 }
 void start()
+
+// Hold a vowel for its Italian accent (à è ì ò ù, then é), in every text box.
+installAccents()
