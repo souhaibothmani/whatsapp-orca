@@ -2,12 +2,12 @@
 // for files). The same file in the Orca plugins of this set that copy files (Mail, WhatsApp):
 // change it in one, copy it to all.
 //
-// On macOS the files are written to a folder of their own and put on the clipboard as Finder puts
-// copied files: the file URLs, and as text their names, one per line. Orca (its terminal and its
-// chat) takes files only that way; with any other text it pastes the text and drops the files. So
-// the copied text goes along as a .txt file of its own (`textFile`), and pasted in Orca, Finder,
-// Mail or a chat everything comes as files; a plain text field gets the names only (the plugins
-// offer "Copy text" for that). Without files, and off macOS, only the text is copied.
+// On macOS the files are written to a folder of their own and put on the clipboard as Finder lists
+// copied files: their paths (NSFilenamesPboardType), and as text their names, one per line. Orca
+// (its terminal and its chat) takes files only that way; with any other text it pastes the text and
+// drops the files. So the copied text goes along as a .txt file of its own (`textFile`), and pasted
+// in Orca, Finder, Mail or a chat everything comes as files; a plain text field gets the names only
+// (the plugins offer "Copy text" for that). Without files, and off macOS, only the text is copied.
 
 /** A file to copy: its name and its bytes. */
 export type ClipFile = { name: string; data: Uint8Array }
@@ -18,22 +18,24 @@ const KEEP_MS = 24 * 3600_000
 const COPY_MS = 10_000
 
 /**
- * Puts the files (as file URLs) on the general pasteboard, and as text their names, one per line,
- * as Finder does. The names are taken from the URLs themselves, so they are what Orca reads back.
+ * Puts the files on the general pasteboard as one list of paths (NSFilenamesPboardType), and as text
+ * their names, one per line. Orca reads the files from that list, and only when the text is their
+ * names; macOS gives other apps (Finder, Mail, chats) the same files from it. Written this way and
+ * not as one pasteboard item per file URL: with several such items the list stays empty on the Mac
+ * and Orca pastes the names (tried on the user's Mac, 5 Dec 2026). The names come from the paths
+ * themselves, so they are what Orca reads back.
  */
 const PASTE = `
 ObjC.import('AppKit')
 function run(argv) {
   const urls = argv.map((p) => $.NSURL.fileURLWithPath(p))
+  const paths = urls.map((u) => ObjC.unwrap(u.path))
   const names = urls.map((u) => ObjC.unwrap(u.path.lastPathComponent)).join('\\n')
-  const items = [$(names)]
-  for (const u of urls) items.push(u)
   const pb = $.NSPasteboard.generalPasteboard
   pb.clearContents
-  if (!pb.writeObjects($(items))) return 'ERROR'
-  // Every path in one list on the first item, as Finder writes it for several files: macOS fills
-  // it in by itself for one file only, and Orca reads the files from it.
-  pb.setPropertyListForType($(argv), 'NSFilenamesPboardType')
+  pb.declareTypesOwner($(['NSFilenamesPboardType', 'public.utf8-plain-text']), $())
+  if (!pb.setPropertyListForType($(paths), 'NSFilenamesPboardType')) return 'ERROR'
+  pb.setStringForType($(names), 'public.utf8-plain-text')
   return 'OK'
 }
 `
