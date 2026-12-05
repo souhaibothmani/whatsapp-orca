@@ -1,6 +1,7 @@
 // The WhatsApp panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's worker
 // (`orca.plugin.request` / `orca.plugin.on`), which holds the WhatsApp connections.
 // Screens: Link (QR or code) -> Chats -> Chat (with group info), and Search.
+import { keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
 import { openLink } from './links.js'
 import {
   QUICK_REACTIONS,
@@ -76,7 +77,6 @@ async function request(name, input, options) {
   }
 }
 const LONG = { timeoutMs: 120_000 }
-const NAV_KEY = 'whatsapp.nav'
 /** Files go to the worker in pieces: Orca caps a panel request at 66,560 bytes. */
 const CHUNK_BYTES = 45 * 1024
 const UPLOAD_MAX = 64 * 1024 * 1024
@@ -176,18 +176,99 @@ function iconButton(name, label, onclick, opts = {}) {
 
 // ---------- state ----------
 
+/** Where the panel was (part 'nav': { acct, chat }), read once the kept parts are in. */
 function loadNav() {
-  try {
-    const nav = JSON.parse(localStorage.getItem(NAV_KEY) || 'null')
-    if (nav && typeof nav.acct === 'string') return { screen: nav.chat ? 'chat' : 'home', acct: nav.acct, chat: nav.chat ?? null }
-  } catch {}
+  const nav = kept('nav')
+  if (nav && typeof nav.acct === 'string') return { screen: typeof nav.chat === 'string' ? 'chat' : 'home', acct: nav.acct, chat: typeof nav.chat === 'string' ? nav.chat : null }
   return { screen: 'home', acct: null, chat: null }
+}
+
+/** Drafts kept for the next start: the newest 30, text only, and not too much in all. */
+const DRAFTS_MAX = 30
+const DRAFT_CHARS = 20_000
+const DRAFTS_TOTAL = 200_000
+const draftKey = (chat) => `${chat.acct}/${chat.id}`
+const draftOf = (chat) => (mergeDrafts(), S.drafts.get(draftKey(chat)) ?? null)
+
+/** Part 'drafts': [[acct/chat, { text, picked? }], ...], oldest first. */
+function loadDrafts() {
+  const list = kept('drafts')
+  const map = new Map()
+  if (Array.isArray(list)) for (const [k, d] of list) if (typeof k === 'string' && typeof d?.text === 'string' && d.text) map.set(k, { text: d.text.slice(0, DRAFT_CHARS), picked: Array.isArray(d.picked) ? d.picked.filter((p) => typeof p?.label === 'string' && typeof p.jid === 'string') : [] })
+  return map
+}
+
+/** The kept drafts are in S.drafts. A read that is late or failed puts them in later (mergeDrafts). */
+let draftsMerged = false
+/** Chats whose draft changed (or was sent or cleared) before the kept ones came in: the kept copy does not bring it back. */
+const draftsTouched = new Set()
+
+/**
+ * The kept drafts into S.drafts, once they came in: before that the list in S is not the whole list,
+ * and writing it back would drop the saved drafts. A chat already in S keeps its own; the kept ones
+ * go first (older). Call it before S.drafts changes. True once merged.
+ */
+function mergeDrafts() {
+  if (draftsMerged || !keptLoaded()) return draftsMerged
+  draftsMerged = true
+  const stored = loadDrafts()
+  for (const k of S.drafts.keys()) stored.delete(k)
+  for (const k of draftsTouched) stored.delete(k)
+  draftsTouched.clear()
+  if (stored.size) S.drafts = new Map([...stored, ...S.drafts])
+  return true
+}
+
+/** Before the kept drafts came in, nothing is written: the late merge writes them (see start). */
+function keepDrafts() {
+  if (!mergeDrafts()) return
+  // The newest DRAFTS_MAX, and not more than DRAFTS_TOTAL characters in all (a late merge too).
+  let total = 0
+  for (const d of S.drafts.values()) total += d.text.length
+  for (const [old, d] of S.drafts) {
+    if (S.drafts.size <= DRAFTS_MAX && total <= DRAFTS_TOTAL) break
+    S.drafts.delete(old)
+    total -= d.text.length
+  }
+  keep('drafts', S.drafts.size ? [...S.drafts].map(([key, d]) => [key, d.picked.length ? d : { text: d.text }]) : undefined)
+}
+
+/** The open chat's box changed: its draft (with the mentions picked in it) kept, or dropped when empty. */
+function saveDraft(chat, text) {
+  if (!chat?.acct) return
+  mergeDrafts()
+  const k = draftKey(chat)
+  if (!draftsMerged) draftsTouched.add(k)
+  S.drafts.delete(k)
+  if (text) {
+    text = text.slice(0, DRAFT_CHARS)
+    const picked = S.picked.filter((p) => text.includes(p.label)).slice(0, 20)
+    S.drafts.set(k, { text, picked })
+  }
+  keepDrafts()
+}
+
+/**
+ * The open chat's empty box gets the draft kept under `key` (a draft that came in late, or the
+ * phone number's one for a LID chat). Never over text in the box or a message being edited.
+ * The caller renders.
+ */
+function fillBox(key) {
+  const box = root.querySelector('[data-k="composer"]')
+  const d = S.drafts.get(key)
+  if (!d || !box || box.value || S.editing || S.nav.screen !== 'chat' || !S.chat) return
+  box.value = d.text
+  S.picked = [...d.picked]
+  S.typed = true
+  autoGrow(box)
+  if (document.activeElement === box) box.setSelectionRange(d.text.length, d.text.length)
 }
 
 const S = {
   /** null until accounts.list answers. */
   accounts: null,
-  nav: loadNav(),
+  /** Filled from the kept parts at start (see the end of this file). */
+  nav: { screen: 'home', acct: null, chat: null },
   chats: null,
   names: {},
   me: '',
@@ -228,7 +309,9 @@ const S = {
   /** A voice recording: { recId, started, levels, error, sending }. */
   rec: null,
   /** Chat rows drawn on the home screen (see ROWS_STEP). */
-  rows: ROWS_STEP
+  rows: ROWS_STEP,
+  /** At start, a kept chat not reopened yet: the skeleton shows, not the list. */
+  restoring: false
 }
 
 /**
@@ -238,9 +321,19 @@ const S = {
 const players = new Map()
 
 function saveNav() {
-  try {
-    localStorage.setItem(NAV_KEY, JSON.stringify({ acct: S.nav.acct, chat: S.nav.screen === 'chat' ? S.nav.chat : null }))
-  } catch {}
+  keep('nav', S.nav.acct ? { acct: S.nav.acct, chat: S.nav.screen === 'chat' ? S.nav.chat : null } : undefined)
+}
+
+/** The message answered in the open chat, kept by id (part 'reply': { acct, chat, id }). */
+let replyKept = null
+/** The one kept by the last start, put back once its chat's messages are in. */
+let replyWanted = null
+function keepReply() {
+  if (replyWanted) return
+  const v = S.replyTo && S.chat ? `${S.chat.acct}/${S.chat.id}/${S.replyTo.id}` : null
+  if (v === replyKept) return
+  replyKept = v
+  keep('reply', v ? { acct: S.chat.acct, chat: S.chat.id, id: S.replyTo.id } : undefined)
 }
 
 const account = () => S.accounts?.find((a) => a.id === S.nav.acct) ?? null
@@ -263,7 +356,9 @@ function go(nav) {
   // A recording belongs to its chat: leaving it throws the recording away.
   if (S.rec && (S.nav.screen !== 'chat' || S.nav.chat !== S.rec.chat)) void stopVoice(false)
   if (`${S.nav.acct}/${S.nav.chat}` !== before) {
-    if (S.chat) S.drafts.set(S.chat.id, draftText())
+    // Only from the chat's own box (not shown on the list), and not while it holds a message being edited.
+    if (S.chat && !S.editing && root.querySelector('[data-k="composer"]')) saveDraft(S.chat, draftText())
+    replyWanted = null
     keepChat(S.chat)
     S.replyTo = null
     S.editing = null
@@ -295,25 +390,49 @@ async function loadAccounts() {
     setAccounts(accounts)
   } catch (e) {
     S.accounts = []
+    accountsKnown = false
     fail(e)
   }
 }
 
+/** The kept parts are read (start): before that, where the panel is stays as it is. */
+let started = false
+/** The worker answered the account list once: an empty list after a failed ask is not "no accounts". */
+let accountsKnown = false
+
 function setAccounts(accounts) {
   S.accounts = accounts
+  accountsKnown = true
   for (const k of chatCache.keys()) if (!accounts.some((a) => k.startsWith(`${a.id}/`))) chatCache.delete(k)
   if (!accounts.some((a) => a.id === S.nav.acct)) {
     for (const p of players.values()) p.audio.pause()
     players.clear()
   }
-  if (!accounts.some((a) => a.id === S.nav.acct)) {
+  // Not before start: the kept place is not read yet, and the first account would replace it.
+  if (started && !accounts.some((a) => a.id === S.nav.acct)) {
     const first = accounts[0]
     S.nav = { screen: first ? 'home' : 'home', acct: first?.id ?? null, chat: null }
     S.chats = null
     saveNav()
   }
-  if (S.nav.acct && S.chats === null) void loadChats()
+  dropGoneAccounts(accounts)
+  if (started && S.nav.acct && S.chats === null) void loadChats()
   render()
+}
+
+/** Drafts and the kept reply of accounts no longer linked: dropped. */
+function dropGoneAccounts(accounts) {
+  const live = (k) => accounts.some((a) => k.startsWith(`${a.id}/`))
+  mergeDrafts()
+  const before = S.drafts.size
+  for (const k of [...S.drafts.keys()]) if (!live(k)) S.drafts.delete(k)
+  if (S.drafts.size !== before) keepDrafts()
+  const reply = kept('reply')
+  if (reply && !accounts.some((a) => a.id === reply.acct)) {
+    replyKept = null
+    keep('reply', undefined)
+  }
+  if (replyWanted && !accounts.some((a) => a.id === replyWanted.acct)) replyWanted = null
 }
 
 async function startLink(phone) {
@@ -436,6 +555,7 @@ async function loadChats() {
     S.names = { ...S.names, ...r.names, ...Object.fromEntries(r.chats.map((c) => [c.id, c.name])) }
     S.me = r.me
     render()
+    dropGone()
     catchUp(r.chats)
     // From disk after the first time: cheap even for many chats.
     wantAvatars(r.chats.slice(0, 200).map((c) => c.id))
@@ -712,16 +832,21 @@ function keepChat(chat) {
 }
 
 let chatSeq = 0
-function openChat(id, at) {
+function openChat(id, at, restored = false) {
+  S.restoring = false
   go({ screen: 'chat', chat: id })
   // Seen before: its messages show at once (`loaded`); `synced` once the worker's copy is here.
   const kept = chatCache.get(`${S.nav.acct}/${id}`)
   // `stick`: kept at the bottom while pictures and cards load and the list grows, until you scroll up.
   S.chat = { acct: S.nav.acct, id, messages: kept?.messages ?? [], more: kept?.more ?? false, loaded: !!kept, synced: false, older: false, unreadFrom: chatRow(id)?.unread ?? 0, stick: !at, cachedIds: new Set(kept?.messages.map((m) => m.id)) }
+  // Reopened at start: dropped for the list if it is gone (see dropGone).
+  if (restored) S.chat.restored = true
   S.scroll = at ? { to: at } : 'bottom'
   if (at) S.highlight = { id: at, until: Date.now() + 3000 }
   void loadMessages()
-  const d = S.drafts.get(id)
+  const saved = draftOf(S.chat)
+  const d = saved?.text
+  if (saved) S.picked = [...saved.picked]
   render()
   const box = root.querySelector('[data-k="composer"]')
   if (box && d) box.value = d
@@ -741,6 +866,7 @@ async function loadMessages() {
     if (r.chat && r.chat !== chat.id) {
       // The worker keeps this chat under the phone number now (it was a LID).
       chatCache.delete(`${chat.acct}/${chat.id}`)
+      moveDraft(chat.acct, chat.id, r.chat)
       chat.id = r.chat
       if (S.nav.screen === 'chat') S.nav = { ...S.nav, chat: r.chat }
       saveNav()
@@ -754,13 +880,52 @@ async function loadMessages() {
     chat.loaded = true
     chat.synced = true
     keepChat(chat)
+    if (replyWanted) {
+      if (replyWanted.acct === chat.acct) S.replyTo = chat.messages.find((m) => m.id === replyWanted.id) ?? null
+      replyWanted = null
+    }
     render()
+    dropGone()
+    if (S.chat !== chat) return
     wantAvatars([chat.id])
     if (isGroup(chat.id)) void loadGroup(false)
     markRead()
   } catch (e) {
-    if (seq === chatSeq) fail(e)
+    if (seq !== chatSeq) return
+    replyWanted = null
+    // A chat reopened at start that no longer loads: the list, without an error.
+    if (chat.restored && !chat.synced) return go({ screen: 'home', chat: null })
+    fail(e)
   }
+}
+
+/** A chat now kept under another id (LID -> phone): its draft and kept reply go with it. */
+function moveDraft(acct, from, to) {
+  mergeDrafts()
+  const d = S.drafts.get(`${acct}/${from}`)
+  if (d) {
+    S.drafts.delete(`${acct}/${from}`)
+    // Both: the LID's one when its chat is open (the box shows it), else the phone's.
+    const open = S.chat?.acct === acct && S.chat.id === from
+    if (open || !S.drafts.has(`${acct}/${to}`)) S.drafts.set(`${acct}/${to}`, d)
+    keepDrafts()
+  }
+  // The LID chat is open with an empty box: the phone number's draft shows in it.
+  if (S.chat?.acct === acct && S.chat.id === from) fillBox(`${acct}/${to}`)
+  if (replyWanted?.acct === acct && replyWanted.chat === from) replyWanted = { ...replyWanted, chat: to }
+  const reply = kept('reply')
+  if (reply?.acct === acct && reply.chat === from) {
+    replyKept = `${acct}/${to}/${reply.id}`
+    keep('reply', { ...reply, chat: to })
+  }
+}
+
+/** A chat reopened at start that is gone (no messages, not in the list): the list instead. */
+function dropGone() {
+  const chat = S.chat
+  if (!chat?.restored || !chat.synced || S.chats === null || S.nav.screen !== 'chat') return
+  chat.restored = false
+  if (!chat.messages.length && !chatRow(chat.id)) go({ screen: 'home', chat: null })
 }
 
 async function loadOlder() {
@@ -1229,13 +1394,8 @@ function progressRing(p) {
 }
 
 const SPEEDS = [1, 1.5, 2]
-let speed = (() => {
-  try {
-    return Number(localStorage.getItem('whatsapp.speed')) || 1
-  } catch {
-    return 1
-  }
-})()
+/** Part 'speed': read at start. */
+let speed = 1
 
 const BARS = 40
 
@@ -1372,9 +1532,7 @@ function audio(m) {
             'aria-label': `Speed ${speed}×`,
             onclick: () => {
               speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]
-              try {
-                localStorage.setItem('whatsapp.speed', String(speed))
-              } catch {}
+              keep('speed', speed)
               for (const x of players.values()) x.audio.playbackRate = speed
               render()
             }
@@ -1880,12 +2038,15 @@ function composer(row) {
         class: 'composer',
         key: 'composer',
         keep: true,
+        // A new box (another screen, group info closed) starts with the chat's draft.
+        value: S.editing ? S.editing.text : draftOf(S.chat)?.text,
         rows: 1,
         placeholder: a?.status === 'open' ? 'Type a message' : 'Waiting for WhatsApp…',
         'aria-label': 'Message',
         oninput: (e) => {
           autoGrow(e.target)
           checkMention(e.target)
+          if (!S.editing) saveDraft(S.chat, e.target.value)
           // Empty box: the microphone; text: the send button (as in WhatsApp).
           if (!e.target.value !== !S.typed) {
             S.typed = !!e.target.value
@@ -1912,7 +2073,7 @@ function composer(row) {
 function cancelEdit() {
   S.editing = null
   const box = root.querySelector('[data-k="composer"]')
-  if (box) box.value = S.drafts.get(S.chat.id) ?? ''
+  if (box) box.value = draftOf(S.chat)?.text ?? ''
   S.typed = !!box?.value
   render()
 }
@@ -1924,6 +2085,7 @@ function insertAtCaret(text) {
   if (!document.execCommand('insertText', false, text)) {
     const s = box.selectionStart
     box.setRangeText(text, s, box.selectionEnd, 'end')
+    if (!S.editing) saveDraft(S.chat, box.value)
   }
   autoGrow(box)
   if (!S.typed && box.value) {
@@ -1992,6 +2154,8 @@ function chooseMention(it) {
   box.setSelectionRange(p.start, p.end)
   insertAtCaret(`${label} `)
   S.picked.push({ label, jid: it.id })
+  // Kept again with the mention: the box's input event ran before the push.
+  if (!S.editing) saveDraft(S.chat, box.value)
   render()
 }
 
@@ -2169,7 +2333,7 @@ async function send() {
       m.text = text
       m.edited = true
       S.editing = null
-      box.value = S.drafts.get(chat.id) ?? ''
+      box.value = draftOf(chat)?.text ?? ''
       S.typed = !!box.value
     } catch (e) {
       S.error = e.message
@@ -2203,7 +2367,7 @@ async function send() {
     box.value = ''
     S.typed = false
     autoGrow(box)
-    S.drafts.delete(chat.id)
+    saveDraft(chat, '')
     S.replyTo = null
     S.picked = []
     S.scroll = 'bottom'
@@ -2468,7 +2632,7 @@ function confirmBox() {
 }
 
 function screen() {
-  if (S.accounts === null) return page(null, [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })])
+  if (S.accounts === null || !started || (S.restoring && S.accounts.length)) return page(null, [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })])
   if (S.nav.screen === 'link' || !S.accounts.length) return linkScreen()
   if (S.nav.screen === 'search' && S.search) return searchScreen()
   if (S.nav.screen === 'chat' && S.chat && S.chat.id === S.nav.chat) return chatScreen()
@@ -2495,6 +2659,7 @@ const stickObserver =
       })
     : null
 function render() {
+  keepReply()
   const active = document.activeElement
   const key = active?.dataset?.k
   const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
@@ -2512,7 +2677,8 @@ function render() {
   for (const fresh of layers.flatMap((l) => [...l.querySelectorAll('[data-keep]')])) {
     const old = kept.get(fresh.dataset.k)
     if (!old || old.tagName !== fresh.tagName) continue
-    if ('value' in old && old.tagName !== 'AUDIO' && old.tagName !== 'VIDEO' && old !== active && old.value !== fresh.value) old.value = fresh.value
+    // The message box's text lives in the box itself (and the drafts), not in S: left as it is.
+    if ('value' in old && old.tagName !== 'AUDIO' && old.tagName !== 'VIDEO' && old.dataset.k !== 'composer' && old !== active && old.value !== fresh.value) old.value = fresh.value
     fresh.replaceWith(old)
   }
   root.replaceChildren(...layers)
@@ -2832,17 +2998,54 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- start ----------
 
+// The first screen waits for the kept parts (where the panel was, drafts): a skeleton meanwhile.
 render()
-void loadEmojiUsage().then(() => render())
-try {
-  // Emoji counts changed in another panel.
-  orca.storage?.onDidChange?.(({ key }) => key === EMOJI_KEY && void loadEmojiUsage().then(() => render()))
-} catch {}
-void loadAccounts().then(async () => {
-  void seedEmojiUsage()
-  const waiting = waitingTarget
-  waitingTarget = null
-  if (waiting && openTarget(waiting)) return
-  if (await openPending()) return
-  if (S.nav.screen === 'chat' && S.nav.chat && S.accounts?.some((a) => a.id === S.nav.acct)) openChat(S.nav.chat)
-})
+// Started from a function, as in the other panels: no top-level await in the module.
+async function start() {
+  // Kept parts that come in late (slow or failing storage): the drafts join S.drafts at that
+  // moment, the open chat's empty box gets its own, and the whole list is written at once.
+  onKeptLate(() => {
+    mergeDrafts()
+    if (S.chat) fillBox(draftKey(S.chat))
+    keepDrafts()
+    // As on a normal start: the kept reply is known (keepReply clears or keeps it), gone accounts dropped.
+    const r = kept('reply')
+    if (r && !replyKept) replyKept = `${r.acct}/${r.chat}/${r.id}`
+    if (accountsKnown) dropGoneAccounts(S.accounts)
+    render()
+  })
+  await loadKept()
+  // An account linked meanwhile (an event) wins over the kept place.
+  if (!S.nav.acct) S.nav = loadNav()
+  started = true
+  // Drafts typed meanwhile stay; the kept ones join them (now, or when a late read comes in).
+  mergeDrafts()
+  speed = SPEEDS.includes(kept('speed')) ? kept('speed') : 1
+  const reply = kept('reply')
+  if (reply) replyKept = `${reply.acct}/${reply.chat}/${reply.id}`
+  if (S.nav.screen === 'chat' && reply?.acct === S.nav.acct && reply.chat === S.nav.chat && typeof reply.id === 'string') replyWanted = reply
+  /** The chat to reopen: the skeleton stays until it does, not the list for a moment. */
+  S.restoring = S.nav.screen === 'chat'
+  void loadEmojiUsage().then(() => render())
+  try {
+    // Emoji counts changed in another panel.
+    orca.storage?.onDidChange?.(({ key }) => key === EMOJI_KEY && void loadEmojiUsage().then(() => render()))
+  } catch {}
+  void loadAccounts().then(async () => {
+    void seedEmojiUsage()
+    const waiting = waitingTarget
+    waitingTarget = null
+    try {
+      if (waiting && openTarget(waiting)) return
+      if (await openPending()) return
+      // Already open (a notification before start): left as it is, with its highlight.
+      if (S.nav.screen === 'chat' && S.chat?.acct === S.nav.acct && S.chat.id === S.nav.chat) return
+      if (S.nav.screen === 'chat' && S.nav.chat && S.accounts?.some((a) => a.id === S.nav.acct)) return openChat(S.nav.chat, undefined, true)
+      replyWanted = null
+    } finally {
+      S.restoring = false
+      render()
+    }
+  })
+}
+void start()

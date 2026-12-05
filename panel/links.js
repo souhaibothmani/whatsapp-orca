@@ -3,7 +3,10 @@
 //
 // A click on a link shows a small menu where the pointer is: "Open in Orca", "Open in your
 // browser", and "Always" to stop asking. Alt (Option) + click asks again. Orca's browser is reached
-// through the plugin's worker, which runs Orca's command line (`orca open-url`).
+// through the plugin's worker, which runs Orca's command line (`orca open-url`). The choice is
+// kept with the panel's state (keep.js): the panel loads it before its first screen.
+
+import { keep, kept } from './keep.js'
 
 const KEY = 'links.where'
 let lastPoint = { x: 40, y: 40 }
@@ -21,18 +24,12 @@ document.addEventListener('pointerdown', (e) => (altHeld = e.altKey), true)
 document.addEventListener('keydown', (e) => (altHeld = e.altKey), true)
 
 function remembered() {
-  try {
-    const v = localStorage.getItem(KEY)
-    return v === 'orca' || v === 'browser' ? v : null
-  } catch {
-    return null
-  }
+  const v = kept(KEY)
+  return v === 'orca' || v === 'browser' ? v : null
 }
 
 function remember(where) {
-  try {
-    localStorage.setItem(KEY, where)
-  } catch {}
+  keep(KEY, where)
 }
 
 /** The menu's look: Orca's theme colours, so it matches every panel. */
@@ -183,7 +180,5 @@ function showMenu(url, opts, note) {
 
 /** "Ask every time" again (a menu entry of the panel can call it). */
 export function forgetLinkChoice() {
-  try {
-    localStorage.removeItem(KEY)
-  } catch {}
+  keep(KEY, undefined)
 }

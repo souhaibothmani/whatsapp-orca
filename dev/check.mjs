@@ -21,10 +21,26 @@ const snap = async (n) => {
 }
 const calls = (name) => page.evaluate((n) => window.__calls.filter((c) => c.name === n).map((c) => c.input), name)
 const compose = '[aria-label="Message"]'
+// The panel keeps its state (panel/keep.js) in the mock's storage, in sessionStorage. A change for
+// the next load is put there before the panel starts: the page that unloads writes its own last.
+await page.addInitScript(() => {
+  const next = sessionStorage.getItem('nextKept')
+  if (next === null) return
+  sessionStorage.removeItem('nextKept')
+  if (next === 'null') sessionStorage.removeItem('orca.panel.kept')
+  else sessionStorage.setItem('orca.panel.kept', next)
+})
+const getKept = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept') ?? '{}'))
+/** Parts changed for the next load (null: nothing kept). */
+const nextKept = async (patch) => {
+  await page.waitForTimeout(400)
+  const v = patch === null ? null : { ...(await getKept()), ...patch }
+  await page.evaluate((t) => sessionStorage.setItem('nextKept', t), JSON.stringify(v))
+}
 
 // Link: the QR shows, and a scan opens the chats.
 await page.goto(url + '#link')
-await page.evaluate(() => localStorage.clear())
+await page.evaluate(() => (localStorage.clear(), sessionStorage.setItem('nextKept', 'null')))
 await page.goto(url + '#link')
 await page.waitForSelector('text=Link with QR code')
 await snap('0-link')
@@ -36,7 +52,7 @@ await page.waitForSelector('.chat-item >> text=Acme team')
 
 // Home: pinned group first, unread badges, muted chat, archived folded, filters.
 await page.goto(url)
-await page.evaluate(() => localStorage.clear())
+await page.evaluate(() => (localStorage.clear(), sessionStorage.setItem('nextKept', 'null')))
 await page.goto(url)
 await page.waitForSelector('.chat-item >> text=Acme team')
 await snap('1-home')
@@ -298,11 +314,21 @@ const active = await page.evaluate(() => document.activeElement?.id || document.
 if (active !== 'root') fail('hover focus went to ' + active)
 
 // A chat remembered under its LID opens under the phone number, and new messages reach it.
-await page.evaluate(() => localStorage.setItem('whatsapp.nav', JSON.stringify({ acct: 'a1', chat: '888000@lid' })))
+await nextKept({ nav: { acct: 'a1', chat: '888000@lid' } })
 await page.reload()
 await page.waitForSelector('text=Are you free tomorrow?')
-const nav = await page.evaluate(() => JSON.parse(localStorage.getItem('whatsapp.nav')).chat)
+await page.waitForTimeout(400)
+const nav = (await getKept()).nav?.chat
 if (nav !== '15550000002@s.whatsapp.net') fail('LID chat not moved to the phone id: ' + nav)
+// Its draft, kept under the LID, moves with it and shows in the box.
+await nextKept({ nav: { acct: 'a1', chat: '888000@lid' }, drafts: [['a1/888000@lid', { text: 'Draft written on the LID' }]] })
+await page.reload()
+await page.waitForSelector('text=Are you free tomorrow?')
+await page.waitForTimeout(400)
+if ((await page.inputValue(compose)) !== 'Draft written on the LID') fail('LID draft not in the box after the move: ' + (await page.inputValue(compose)))
+const lidDrafts = (await getKept()).drafts
+if (JSON.stringify(lidDrafts) !== JSON.stringify([['a1/15550000002@s.whatsapp.net', { text: 'Draft written on the LID' }]])) fail('LID draft not moved: ' + JSON.stringify(lidDrafts))
+await page.fill(compose, '')
 
 // Search: a new query cancels the one before.
 await page.keyboard.press('Control+f')
@@ -326,10 +352,8 @@ await page.evaluate(() => window.__emit('notify.open', { target: { acct: 'a1', c
 await page.waitForTimeout(300)
 if ((await page.inputValue(compose)) !== 'half a sentence' || (await page.isVisible('text=Are you free tomorrow?'))) fail('notify.open navigated away from a message being written')
 await page.fill(compose, '')
-await page.evaluate(() => {
-  localStorage.setItem('whatsapp.nav', JSON.stringify({ acct: 'a1', chat: null }))
-  sessionStorage.setItem('pendingTarget', '1')
-})
+await nextKept({ nav: { acct: 'a1', chat: null } })
+await page.evaluate(() => sessionStorage.setItem('pendingTarget', '1'))
 await page.addInitScript(() => {
   if (sessionStorage.getItem('pendingTarget')) {
     sessionStorage.removeItem('pendingTarget')
@@ -399,6 +423,99 @@ if ((await drawnRows()) < 400) fail('rows did not grow on scroll: ' + (await dra
 await page.fill('[aria-label="Search chats"]', 'Contact 399')
 await page.waitForSelector('.chat-item >> text=Contact 399')
 await page.fill('[aria-label="Search chats"]', '')
+
+// Back from another panel (a reload here): the same chat, its draft and its reply, and the list
+// never drawn in between.
+await page.addInitScript(() => {
+  new MutationObserver(() => {
+    if (document.querySelector('.chat-item')) window.__sawHome = true
+  }).observe(document, { subtree: true, childList: true })
+})
+await page.reload()
+await page.waitForSelector('.chat-item >> text=Robin Vale')
+await page.click('.chat-item >> text=Robin Vale')
+await page.waitForSelector('text=Are you free tomorrow?')
+await page.fill(compose, 'A draft that must come back')
+await nextKept({ reply: { acct: 'a1', chat: '15550000002@s.whatsapp.net', id: 'r1' } })
+await page.reload()
+await page.waitForSelector('text=Are you free tomorrow?')
+await page.waitForTimeout(300)
+if ((await page.inputValue(compose)) !== 'A draft that must come back') fail('draft not back after reload: ' + (await page.inputValue(compose)))
+if (await page.evaluate(() => window.__sawHome)) fail('the chat list showed before the kept chat')
+if (!(await page.isVisible('.compose-bar >> text=Reply to'))) fail('reply target not back after reload')
+await snap('9-restored')
+const keptNow = await getKept()
+if (keptNow.drafts?.length !== 1 || keptNow.drafts[0][0] !== 'a1/15550000002@s.whatsapp.net') fail('kept drafts: ' + JSON.stringify(keptNow.drafts))
+// Sent: the draft and the reply are no longer kept.
+await page.keyboard.press('Enter')
+await page.waitForSelector('.msg >> text=A draft that must come back')
+await page.waitForTimeout(400)
+const afterSend = await getKept()
+if (afterSend.drafts || afterSend.reply) fail('draft or reply still kept after send: ' + JSON.stringify(afterSend))
+// Another chat's draft stays while this one is open; switching back shows it.
+await page.fill(compose, 'Second draft')
+await page.click('[aria-label="Back"]')
+await page.click('.chat-item >> text=Sofia')
+await page.waitForSelector('text=Thanks for the review!')
+if ((await page.inputValue(compose)) !== '') fail('draft shown in the wrong chat')
+await page.click('[aria-label="Back"]')
+await page.click('.chat-item >> text=Robin Vale')
+if ((await page.inputValue(compose)) !== 'Second draft') fail('draft not back on switching chats')
+// A kept chat that is gone (unknown, no messages): the list, without an error.
+await nextKept({ nav: { acct: 'a1', chat: '15559999999@s.whatsapp.net' } })
+await page.reload()
+await page.waitForSelector('.chat-item >> text=Acme team')
+await page.waitForTimeout(300)
+if (await page.isVisible('.error-text')) fail('error shown for a gone chat')
+if ((await getKept()).nav?.chat) fail('gone chat still kept')
+// A kept account that is gone: the first account's list.
+await nextKept({ nav: { acct: 'gone', chat: '15550000002@s.whatsapp.net' } })
+await page.reload()
+await page.waitForSelector('.chat-item >> text=Acme team')
+if (await page.isVisible('.error-text')) fail('error shown for a gone account')
+
+// The first read of the kept parts slower than the wait, or failing: the drafts typed meanwhile
+// join the saved ones, they do not write over them.
+for (const once of ['4000', 'fail']) {
+  await nextKept({ nav: { acct: 'a1', chat: null }, drafts: [['a1/15550000077@s.whatsapp.net', { text: 'Saved before' }]] })
+  await page.evaluate((o) => sessionStorage.setItem('keptGetOnce', o), once)
+  await page.reload()
+  await page.waitForSelector('.chat-item >> text=Robin Vale', { timeout: 10_000 })
+  await page.click('.chat-item >> text=Robin Vale')
+  await page.waitForSelector('text=Are you free tomorrow?')
+  await page.fill(compose, 'Typed meanwhile')
+  // The read comes in (or is tried again with the next write), then one more key.
+  await page.waitForTimeout(1500)
+  await page.press(compose, 'End')
+  await page.keyboard.type('.')
+  await page.waitForTimeout(400)
+  const d = JSON.stringify((await getKept()).drafts)
+  if (d !== JSON.stringify([['a1/15550000077@s.whatsapp.net', { text: 'Saved before' }], ['a1/15550000002@s.whatsapp.net', { text: 'Typed meanwhile.' }]])) fail(`drafts after a ${once} first read: ${d}`)
+  await page.fill(compose, '')
+}
+
+// The read fails (twice: the first retry too, about 3 s in all) and the stored draft is on the chat
+// opened meanwhile: when the retry comes in, the empty box shows it, and Back keeps it.
+await nextKept({ nav: { acct: 'a1', chat: null }, drafts: [['a1/15550000002@s.whatsapp.net', { text: 'Stored on this chat' }]] })
+await page.evaluate(() => sessionStorage.setItem('keptGetOnce', 'fail2'))
+await page.reload()
+await page.waitForSelector('.chat-item >> text=Robin Vale', { timeout: 10_000 })
+await page.click('.chat-item >> text=Robin Vale')
+await page.waitForSelector('text=Are you free tomorrow?')
+if ((await page.inputValue(compose)) !== '') fail('box not empty before the late read: ' + (await page.inputValue(compose)))
+try {
+  await page.waitForFunction((sel) => document.querySelector(sel)?.value === 'Stored on this chat', compose, { timeout: 8000 })
+} catch {
+  fail('late draft not in the box: ' + (await page.inputValue(compose)))
+}
+await page.waitForTimeout(400)
+const lateKept = JSON.stringify((await getKept()).drafts)
+if (lateKept !== JSON.stringify([['a1/15550000002@s.whatsapp.net', { text: 'Stored on this chat' }]])) fail('late draft not written: ' + lateKept)
+await page.click('[aria-label="Back"]')
+await page.click('.chat-item >> text=Robin Vale')
+await page.waitForSelector('text=Are you free tomorrow?')
+if ((await page.inputValue(compose)) !== 'Stored on this chat') fail('late draft lost after Back: ' + (await page.inputValue(compose)))
+await page.fill(compose, '')
 
 if (errors.length) fail('page errors: ' + errors.join(' | '))
 console.log(process.exitCode ? 'DONE with failures' : 'ALL OK')

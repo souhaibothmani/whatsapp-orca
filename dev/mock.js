@@ -200,7 +200,18 @@ window.orca = {
   },
   // The plugin's storage, kept for the tab like Orca keeps it across panel reloads.
   storage: {
-    get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),
+    get: async (k) => {
+      // A check can make the next read of the panel's kept parts slow (ms) or fail ('fail'), once,
+      // or fail twice ('fail2': the panel's first retry fails too).
+      const once = k === 'panel.kept' && sessionStorage.getItem('keptGetOnce')
+      if (once) {
+        sessionStorage.removeItem('keptGetOnce')
+        if (once === 'fail2') sessionStorage.setItem('keptGetOnce', 'fail')
+        if (once === 'fail' || once === 'fail2') throw new Error('storage not ready')
+        await new Promise((resolve) => setTimeout(resolve, Number(once)))
+      }
+      return JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null')
+    },
     set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v))
   },
   shell: { openExternal: async (url) => (window.__opened.push(url), { opened: true }) },
