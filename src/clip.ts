@@ -30,7 +30,11 @@ function run(argv) {
   for (const u of urls) items.push(u)
   const pb = $.NSPasteboard.generalPasteboard
   pb.clearContents
-  return pb.writeObjects($(items)) ? 'OK' : 'ERROR'
+  if (!pb.writeObjects($(items))) return 'ERROR'
+  // Every path in one list on the first item, as Finder writes it for several files: macOS fills
+  // it in by itself for one file only, and Orca reads the files from it.
+  pb.setPropertyListForType($(argv), 'NSFilenamesPboardType')
+  return 'OK'
 }
 `
 
