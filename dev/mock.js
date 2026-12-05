@@ -23,6 +23,10 @@ const msg = (id, from, minsAgo, text, x = {}) => ({
   id, fromMe: from === ME, from, pushName: null, t: now - minsAgo * 60, kind: 'text', text, thumb: null, media: null, quoted: null,
   reactions: [], status: from === ME ? 'read' : null, edited: false, forwarded: false, mentions: [], transcript: null, location: null, poll: null, ...x
 })
+// ?long: 300 messages in Robin's chat, some with several lines (rows of different heights).
+const LONG = /[?&]long\b/.test(location.search)
+  ? Array.from({ length: 300 }, (_, i) => msg(`L${i}`, i % 3 ? ROBIN : ME, (300 - i) * 7, `Message ${i}${i % 5 ? '' : '\nwith a second line\nand a third'}`))
+  : null
 const history = {
   [GROUP]: [
     msg('s1', ROBIN, 60 * 30, '@15550000002 created the group "Acme team"', { kind: 'system', status: null, mentions: [ROBIN] }),
@@ -103,6 +107,14 @@ const handlers = {
   // A LID chat is kept under the phone number: the answer says which.
   'messages.load': ({ chat, before }) => {
     const id = chat === '888000@lid' ? ROBIN : chat
+    // ?long: Robin's chat has 300 messages, given 50 at a time (to try scrolling up through pages).
+    if (LONG && id === ROBIN) {
+      const all = LONG
+      const end = before ? all.findIndex((m) => m.id === before) : all.length
+      if (end < 0) return { chat: id, messages: [], more: false, names }
+      const from = Math.max(0, end - 50)
+      return { chat: id, messages: structuredClone(all.slice(from, end)), more: from > 0, names }
+    }
     return { chat: id, messages: before ? [] : structuredClone(history[id] ?? []), more: false, names }
   },
   'message.send': ({ chat, text, replyTo, mentions }) => {

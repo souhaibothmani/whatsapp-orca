@@ -554,7 +554,7 @@ async function loadChats() {
     // A chat's own name comes in its row, not in `names`.
     S.names = { ...S.names, ...r.names, ...Object.fromEntries(r.chats.map((c) => [c.id, c.name])) }
     S.me = r.me
-    render()
+    renderSoon()
     dropGone()
     catchUp(r.chats)
     // From disk after the first time: cheap even for many chats.
@@ -620,7 +620,7 @@ function wantAvatars(ids) {
     try {
       const got = await request('avatars.get', { acct, ids }, LONG)
       for (const [id, data] of Object.entries(got)) S.avatars.set(`${acct}/${id}`, data)
-      render()
+      renderSoon()
     } catch {
       // Not asked again on every redraw: a failed picture is asked again after 5 minutes.
       for (const id of ids) S.avatars.set(`${acct}/${id}`, { failedAt: Date.now() })
@@ -1219,7 +1219,7 @@ function fetchMedia(m, { queued = false } = {}) {
           entry.size = r.size
           chunks.push(await fromBase64(r.data))
           entry.progress = (i + 1) / parts
-          if (parts > 1) render()
+          if (parts > 1) renderSoon()
         }
         entry.blob = new Blob(chunks, { type: entry.mime })
         entry.url = URL.createObjectURL(entry.blob)
@@ -1233,7 +1233,7 @@ function fetchMedia(m, { queued = false } = {}) {
         reject(e)
       } finally {
         mediaRunning--
-        render()
+        renderSoon()
         mediaQueue.shift()?.()
       }
     }
@@ -2628,8 +2628,42 @@ function page(head, body, foot) {
 
 function onScroll(e) {
   const el = e.target
+  lastScrollAt = Date.now()
   if (S.nav.screen === 'chat' && S.chat) S.chat.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-  if (S.nav.screen === 'chat' && el.scrollTop < 60 && S.chat?.more && !S.chat.older && S.chat.synced && !S.chat.askedPhone) void loadOlder()
+  // Older messages are asked for a screen and a half before the top: scrolling up does not stop there.
+  if (S.nav.screen === 'chat' && el.scrollTop < Math.max(600, el.clientHeight * 1.5) && S.chat?.more && !S.chat.older && S.chat.synced && !S.chat.askedPhone) void loadOlder()
+}
+
+/**
+ * A redraw for news from the worker (a picture loaded, a message, a chat list, avatars): coalesced,
+ * and held while the chat is being scrolled, so a scroll is never cut by rebuilding what it moves.
+ * A redraw the person asks for (a click, typing) still runs at once with render().
+ */
+const SCROLL_QUIET_MS = 180
+let lastScrollAt = 0
+let soonTimer = null
+function renderSoon() {
+  if (soonTimer) return
+  const wait = () => {
+    const quiet = Date.now() - lastScrollAt
+    if (quiet < SCROLL_QUIET_MS) {
+      soonTimer = setTimeout(wait, SCROLL_QUIET_MS - quiet)
+      return
+    }
+    soonTimer = null
+    render()
+  }
+  soonTimer = setTimeout(wait, 16)
+}
+
+/** The first message row seen at the top of the chat, and how far below the top it is. */
+function topAnchor(body) {
+  const top = body.getBoundingClientRect().top
+  for (const el of body.querySelectorAll('.messages > [data-k^="m-"]')) {
+    const r = el.getBoundingClientRect()
+    if (r.bottom > top) return { k: el.dataset.k, delta: r.top - top }
+  }
+  return null
 }
 
 function confirmBox() {
@@ -2696,6 +2730,9 @@ const stickObserver =
       })
     : null
 function render() {
+  // Everything is drawn now: a redraw still waiting is not needed.
+  clearTimeout(soonTimer)
+  soonTimer = null
   keepReply()
   const active = document.activeElement
   const key = active?.dataset?.k
@@ -2705,6 +2742,9 @@ function render() {
   const fromBottom = oldBody ? oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight : 0
   const where = JSON.stringify({ s: S.nav.screen, a: S.nav.acct, c: S.nav.chat, g: !!S.group })
   const same = where === lastScreen
+  // Where the reader is in the chat, by the message at the top (not by a number of pixels: rows
+  // above may change height, older ones may come in).
+  const anchor = same && oldBody && S.nav.screen === 'chat' && !S.chat?.stick ? topAnchor(oldBody) : null
   const kept = new Map()
   if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
   autoMedia.clear()
@@ -2718,8 +2758,31 @@ function render() {
     if ('value' in old && old.tagName !== 'AUDIO' && old.tagName !== 'VIDEO' && old.dataset.k !== 'composer' && old !== active && old.value !== fresh.value) old.value = fresh.value
     fresh.replaceWith(old)
   }
-  root.replaceChildren(...layers)
-  if (modals.length) next.inert = true
+  // The same screen keeps its scrolled element, and the element never leaves the document: taken out
+  // even for a moment, its scroll goes back to 0 and a scroll in progress (the trackpad's glide)
+  // stops. The new rows go inside it; around it, its page gets the new head and foot, and the other
+  // layers (windows, the toast) change beside the page.
+  const freshBody = next.querySelector('[data-k="body"]')
+  const oldPage = oldBody?.parentNode
+  let pageEl = next
+  if (same && oldBody && freshBody && freshBody.parentNode === next && oldPage?.parentNode === root) {
+    oldBody.replaceChildren(...freshBody.childNodes)
+    const kids = [...next.childNodes].map((c) => (c === freshBody ? oldBody : c))
+    for (const c of [...oldPage.childNodes]) if (c !== oldBody && !kids.includes(c)) c.remove()
+    const at = kids.indexOf(oldBody)
+    for (const c of kids.slice(0, at)) oldPage.insertBefore(c, oldBody)
+    let after = oldBody
+    for (const c of kids.slice(at + 1)) {
+      oldPage.insertBefore(c, after.nextSibling)
+      after = c
+    }
+    oldPage.className = next.className
+    for (const c of [...root.childNodes]) if (c !== oldPage) c.remove()
+    if (root.firstChild !== oldPage) root.prepend(oldPage)
+    for (const l of layers.slice(1)) root.append(l)
+    pageEl = oldPage
+  } else root.replaceChildren(...layers)
+  pageEl.inert = modals.length > 0
   for (const el of root.querySelectorAll('textarea.composer')) autoGrow(el)
   const body = root.querySelector('[data-k="body"]')
   if (body) {
@@ -2732,6 +2795,17 @@ function render() {
       // Not in what the cache showed: wait for the worker's copy.
       if (S.chat?.synced) S.scroll = null
       if (same) body.scrollTop = scroll
+    } else if (anchor && (S.scroll === 'older' || !S.scroll)) {
+      // Back to the same message at the same height; untouched when it did not move (a scroll in
+      // progress goes on).
+      const el = body.querySelector(`[data-k="${CSS.escape(anchor.k)}"]`)
+      if (el) {
+        const moved = el.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.delta
+        if (Math.abs(moved) > 1) body.scrollTop += moved
+      } else if (S.scroll === 'older') body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
+      // The row at the top went away (replaced, deleted): the place by its pixels, as before.
+      else if (Math.abs(body.scrollTop - scroll) > 1) body.scrollTop = scroll
+      if (S.scroll === 'older') S.scroll = null
     } else if (S.scroll === 'older' && same) {
       body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
       S.scroll = null
@@ -2740,7 +2814,7 @@ function render() {
       if (S.scroll === 'bottom' && S.chat) S.chat.stick = true
       body.scrollTop = body.scrollHeight
       if (S.scroll === 'bottom' && S.chat?.loaded) S.scroll = null
-    } else if (same) body.scrollTop = scroll
+    } else if (same && Math.abs(body.scrollTop - scroll) > 1) body.scrollTop = scroll
   }
   lastScreen = where
   // The list grows after a draw (a picture or a thumbnail loads): stay at the bottom if stuck there.
@@ -2978,7 +3052,7 @@ function onMessages(acct, chat, messages, fresh) {
   const before = S.chat.messages.length
   S.chat.messages = merge(S.chat.messages, messages)
   if (fresh && S.chat.messages.length > before && document.visibilityState === 'visible' && S.nav.screen === 'chat') markRead()
-  render()
+  renderSoon()
 }
 orca.plugin.on('messages.new', ({ acct, chat, messages }) => onMessages(acct, chat, messages, true))
 orca.plugin.on('messages.changed', ({ acct, chat, messages }) => onMessages(acct, chat, messages, false))
@@ -2990,7 +3064,7 @@ orca.plugin.on('stt.progress', ({ acct, id, stage, percent }) => {
       v.percent = percent
     }
   }
-  render()
+  renderSoon()
 })
 orca.plugin.on('voice.level', ({ recId, level }) => {
   if (S.rec?.recId !== recId) return
