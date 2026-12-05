@@ -145,8 +145,10 @@ async function pipe(run: Asr, pcm: Float32Array, language: string): Promise<stri
 }
 
 port.on('message', async (job: Job) => {
+  let seconds: number | null = null
   try {
     const pcm = await decode(job.audio)
+    seconds = pcm.length / 16000
     port.postMessage({ type: 'progress', stage: 'load', percent: null })
     const run = await load()
     port.postMessage({ type: 'progress', stage: 'transcribe', percent: null })
@@ -169,6 +171,9 @@ port.on('message', async (job: Job) => {
     text = text.replace(/\s+/g, ' ').trim()
     port.postMessage({ type: 'done', id: job.id, text })
   } catch (e) {
+    // The length goes to the log with the reason: what failed is then easier to find again.
+    const where = seconds === null ? 'audio not decoded' : `${seconds.toFixed(1)} s of audio`
+    port.postMessage({ type: 'log', message: `transcription error (${where}): ${(e as Error).message}` })
     port.postMessage({ type: 'error', id: job.id, message: (e as Error).message })
   }
 })

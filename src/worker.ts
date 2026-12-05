@@ -1,6 +1,7 @@
 // The plugin's worker: the only part that talks to WhatsApp. It keeps one connection per linked
 // account, answers the panel's requests and posts what changes.
 import type { OrcaWorkerApi } from 'orca/worker'
+import { quietConsole } from './quiet.ts'
 import type { AnyMessageContent, WAMessage } from 'baileys'
 import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
@@ -22,6 +23,9 @@ import { isSilent, parseWav, record } from './voice.ts'
 import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
 import { PER_CHAT } from './store.ts'
+
+// Before anything can print a Signal session's keys to Orca's log.
+quietConsole()
 
 const LIST_KEY = 'accounts'
 /** Pieces of a file the worker hands the panel: base64 stays under Orca's 1 MiB answer. */
@@ -77,15 +81,22 @@ let testNotify: NotifierOptions | null = null
 export function useNotifyOptions(options: NotifierOptions | null): void {
   testNotify = options
 }
+/** The plugin log while the worker runs: says whether Orca waited for the last saves on stop. */
+let stopLog: ((m: string) => void) | null = null
+
 export async function deactivate(): Promise<void> {
+  const log = stopLog
+  log?.('stopping: saving the chats')
   notifier?.dispose()
   notifier = null
   await shutdown?.()
   shutdown = null
+  log?.('stopped: chats saved')
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   const log = (m: string) => orca.log(m)
+  stopLog = log
   const root = dataRoot()
   // Files copied more than a day ago go, even when nobody copies again (they are not sealed).
   void clearCopies(join(root, 'copies')).catch(() => undefined)

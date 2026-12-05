@@ -148,7 +148,8 @@ test('store: order, cap, LID merge, persistence, destroy', async () => {
   assert.equal(kept[0].key.id, 'n10')
   await again.destroy()
   await assert.rejects(readdir(dir))
-  assert.deepEqual(logs, [])
+  // No error: only the note of the LID merge.
+  assert.deepEqual(logs, ['moved 2 messages from a chat known by its LID into its number'])
 })
 
 test('store: search reads without keeping chats in memory; a chat out of memory reads its last write', async () => {
@@ -482,4 +483,58 @@ test('refill: stops asking after 3 tries for the same gaps', async () => {
   }
   assert.equal(calls.length, 3)
   await s.store.destroy()
+})
+
+test('the console never prints a Signal session (its private keys)', async () => {
+  const { quietArgs, isSession } = await import('../src/quiet.ts')
+  class SessionEntry { constructor() { this.currentRatchet = { rootKey: Buffer.alloc(32) }; this.indexInfo = {} } }
+  const s = new SessionEntry()
+  assert.equal(quietArgs(['Closing session:', s]), null)
+  assert.equal(quietArgs(['Opening session:', s]), null)
+  assert.equal(quietArgs(['Removing old closed session:', s]), null)
+  assert.equal(quietArgs(['Session already closed', s]), null)
+  assert.deepEqual(quietArgs(['something else', s]), ['something else', '[signal session hidden]'])
+  assert.ok(isSession({ _chains: {}, registrationId: 1 }))
+  assert.deepEqual(quietArgs(['Failed to decrypt message with any known session...']), ['Failed to decrypt message with any known session...'])
+})
+
+test('store: a message added under a LID after its number is known lands with the number, no empty LID chat', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wa-lidrace-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const s = new Store(dir, key, () => undefined)
+  const L = '555000111@lid'
+  const P = '15550000009@s.whatsapp.net'
+  const m = (id, t, fromMe = false) => ({ key: { remoteJid: L, fromMe, id }, messageTimestamp: t, message: { conversation: id } })
+  s.chat(L).t = 1
+  await s.add(L, [m('a', 1)])
+  const merging = s.mapLid(L, P)
+  // While the merge saves: an upsert that still says the LID.
+  await s.add(L, [m('mine', 2, true)])
+  s.chat(L)
+  await merging
+  await s.flush()
+  // Read back from disk: the merged chat has both, the LID left no chat behind.
+  const again = new Store(dir, key, () => undefined)
+  await again.load()
+  assert.deepEqual((await again.messages(P)).map((x) => x.key.id), ['a', 'mine'])
+  assert.deepEqual(await again.messages(L), [])
+  assert.equal(again.meta.chats[L], undefined, 'no empty LID chat comes back')
+  await again.destroy()
+})
+
+test('the console hides a session held inside another object', async () => {
+  const { quietArgs } = await import('../src/quiet.ts')
+  const session = { currentRatchet: { rootKey: Buffer.alloc(32) }, indexInfo: {} }
+  assert.deepEqual(quietArgs(['oops', { error: new Error('x'), record: { sessions: [session] } }]), ['oops', '[signal session hidden]'])
+  assert.deepEqual(quietArgs(['plain', { a: 1 }, Buffer.alloc(4)]), ['plain', { a: 1 }, Buffer.alloc(4)])
+})
+
+test('raw message recipient: a LID with its number, nothing else', async () => {
+  const { recipientLid } = await import('../src/session.ts')
+  assert.deepEqual(recipientLid({ recipient: '777@lid', recipient_pn: '15550000002@s.whatsapp.net' }), ['777@lid', '15550000002@s.whatsapp.net'])
+  assert.equal(recipientLid({ recipient: '15550000002@s.whatsapp.net', recipient_pn: '15550000002@s.whatsapp.net' }), null)
+  assert.equal(recipientLid({ from: '120363000000000001@g.us', participant: '777@lid' }), null)
+  assert.equal(recipientLid({ recipient: '777@hosted.lid', recipient_pn: '15550000002@s.whatsapp.net' }), null)
+  assert.equal(recipientLid({ recipient: '777@lid' }), null)
+  assert.equal(recipientLid(undefined), null)
 })
