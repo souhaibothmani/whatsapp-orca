@@ -306,4 +306,6 @@ export function topEmoji(usage, n = 5) {
     .map(([k]) => k)
 }
 
-export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
+export const QUICK_REACTIONS = ['👍', '❤️', '🫶', '😂', '😮', '😢', '🙏']
+/** Always among "Frequently used" in the picker, whatever the counts say (the person asked for them). */
+export const PINNED_EMOJI = ['🫶']

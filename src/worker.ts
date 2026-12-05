@@ -100,7 +100,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca as unknown as Parameters<typeof createNotifier>[0],
     'whatsapp-orca',
     new URL('../assets/notify.png', import.meta.url),
-    testNotify ?? {}
+    { app: 'WhatsApp', ...testNotify }
   )
   notifier?.dispose()
   notifier = notes

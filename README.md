@@ -45,7 +45,7 @@ here. The phone stays the main device.
      come as files; a plain text field gets the file names. **Copy text** copies the text alone.
    - **Voice messages out** (macOS): with the box empty the microphone shows where Send is, as in
      WhatsApp. Click it to record: a red dot, the time and the live level show; the bin (or Esc)
-     throws the recording away, the arrow sends it as a real voice message (Ogg Opus with its sound
+     throws the recording away, the arrow (or Enter) sends it as a real voice message (Ogg Opus with its sound
      bars, as the phone records). Up to 15 minutes. Leaving the chat or closing the panel stops the
      microphone. The first time macOS asks to let **Orca** use the microphone (System Settings →
      Privacy & Security → Microphone). Orca's panel frame gets no microphone, so the plugin's worker
@@ -56,6 +56,8 @@ here. The phone stays the main device.
 4. **Search**: Cmd+F (Ctrl+F) or the magnifier searches chats by name or number, and the messages
    kept here: text, captions, file names and transcripts. A result opens its chat at the message. The panel takes the keyboard when
    the pointer rests on it, so Cmd+F works without a click first (never into the message box).
+   **Text size**: Cmd (Ctrl) + "+" and "-" make the panel's text bigger or smaller, Cmd+0 goes
+   back to the default (a little bigger than Orca's own text); the panel remembers it.
 5. **Notifications**: a desktop notification for each new message (at most three in ten seconds),
    except muted chats and the chat open in a visible panel, which counts as read. The panel stays
    "offline" to WhatsApp, so the phone keeps showing its own notifications. See
@@ -65,10 +67,10 @@ here. The phone stays the main device.
 
 ## Notifications
 
-Each notification shows the contact (or the group) as title, the sender for a group (else
-"WhatsApp") as subtitle, and the text. Media without text show a label: 📷 Photo, 🎥 Video,
+Each notification shows three lines: WhatsApp, then who wrote (and the group's name for a group),
+then the text. Media without text show a label: 📷 Photo, 🎥 Video,
 🎤 Voice message, 📄 Document: name, 📍 Location, 👤 Contact, Sticker; a caption follows the label.
-With more than one account linked, the account's name follows the subtitle.
+With more than one account linked, the account's name follows on the second line.
 
 On a Mac, install [alerter](https://github.com/vjeantet/alerter) once:
 
@@ -79,7 +81,8 @@ brew install vjeantet/tap/alerter
 Then the notifications are native, with the WhatsApp icon, and a click brings Orca to the front and
 opens the chat at that message.
 
-Without alerter (or off a Mac) Orca shows its own notification ("Group · Sender" as title). A click
+Without alerter (or off a Mac) Orca shows its own notification ("WhatsApp" as title, after the
+plugin id Orca puts in front; "Sender · Group" over the text). A click
 on it does not reach the plugin, but the chat waits: open the WhatsApp panel within a minute and it
 opens that chat.
 
@@ -94,11 +97,12 @@ notifications would stop.
 The first **Transcribe** downloads, once, to the plugin's data folder:
 
 - ONNX Runtime's WebAssembly build (14 MB, from jsDelivr, checked against fixed SHA-256 hashes);
-- the Whisper "small" model, quantized (about 250 MB, from Hugging Face, fixed to one revision).
+- the Whisper "large-v3-turbo" model, 8-bit (about 1.1 GB, from Hugging Face, fixed to one revision).
 
-Whisper then runs in a thread of the plugin's worker, on up to 4 CPU cores: a minute of speech
-takes some seconds. It finds the language by itself. The model leaves memory after five minutes
-without a voice message. Only voice messages (Ogg Opus, what WhatsApp records) can be transcribed.
+Whisper then runs in a thread of the plugin's worker, on up to 6 CPU cores: a short voice message
+takes about 10-15 s, a minute and a half about a minute. It finds the language by itself. While it
+works it needs about 4.5 GB of memory; the model leaves memory after five minutes without a voice
+message. Only voice messages (Ogg Opus, what WhatsApp records) can be transcribed.
 
 ## Where things are kept
 

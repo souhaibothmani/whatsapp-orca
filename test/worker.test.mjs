@@ -399,3 +399,87 @@ test('one batch: my message to a LID, then theirs telling that LID: both in the 
   assert.equal(s.store.meta.chats[ROBIN_LID], undefined, 'no chat left under the LID')
   await s.store.destroy()
 })
+
+// ---------- gaps the phone fills again ----------
+
+const REFILL_PN = '15550000002@s.whatsapp.net'
+const refillSession = async (n) => {
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wa-refill-'))
+  const s = new Session('a00000000009' + n, dir, Buffer.from(newKey(), 'base64'), () => undefined, { changed() {}, qr() {}, pairingCode() {}, linked() {}, ended() {}, chats() {}, messages() {}, incoming() {}, mediaGone() {} })
+  s.auth = { state: { creds: { me: { id: '15550000001:3@s.whatsapp.net', lid: '999:3@lid' } } }, flush: async () => {}, cancel() {} }
+  const calls = []
+  s.sock = { fetchMessageHistory: async (...a) => calls.push(a) }
+  s.status = 'open'
+  return { s, calls }
+}
+const nowS = () => Math.floor(Date.now() / 1000)
+test('refill: a gap, then a newer message: asks the phone once (ms), and the history closes the gap', async () => {
+  const { s, calls } = await refillSession(1)
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, messageStubType: WAMessageStubType.CIPHERTEXT }], true)
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: false, id: 'm2' }, messageTimestamp: nowS() - 10, message: { conversation: 'x' } }], true)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][1].id, 'm2')
+  assert.ok(calls[0][2] > 1e12, 'timestamp in milliseconds')
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: false, id: 'm3' }, messageTimestamp: nowS(), message: { conversation: 'y' } }], true)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(calls.length, 1, 'rate limit')
+  await s.history({ chats: [], contacts: [], messages: [{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, message: { conversation: 'mine' } }] })
+  assert.equal(s.undecrypted.size, 0)
+  assert.deepEqual((await s.store.messages(REFILL_PN)).map((m) => m.key.id), ['gap', 'm2', 'm3'])
+  await s.store.destroy()
+})
+test('refill: the gap and a newer message in one batch', async () => {
+  const { s, calls } = await refillSession(2)
+  await s.upsert([
+    { key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, messageStubType: WAMessageStubType.CIPHERTEXT },
+    { key: { remoteJid: REFILL_PN, fromMe: false, id: 'm2' }, messageTimestamp: nowS() - 10, message: { conversation: 'x' } }], true)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(calls.length, 1)
+  await s.store.destroy()
+})
+test('refill: a gap with nothing after it waits', async () => {
+  const { s, calls } = await refillSession(3)
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, messageStubType: WAMessageStubType.CIPHERTEXT }], true)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(calls.length, 0)
+  await s.store.destroy()
+})
+test('refill: a gap noted under a LID, the chat then known by its number', async () => {
+  const { s, calls } = await refillSession(4)
+  const lid = '777000111@lid'
+  await s.upsert([{ key: { remoteJid: lid, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, messageStubType: WAMessageStubType.CIPHERTEXT }], true)
+  await s.store.mapLid(lid, REFILL_PN)
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: false, id: 'm2' }, messageTimestamp: nowS() - 10, message: { conversation: 'x' } }], true)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(calls.length, 1)
+  await s.history({ chats: [], contacts: [], messages: [{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, message: { conversation: 'mine' } }] })
+  assert.equal(s.undecrypted.size, 0)
+  await s.store.destroy()
+})
+
+test('refill: asks from the first message after the gap, even with many after it', async () => {
+  const { s, calls } = await refillSession(5)
+  const t0 = nowS() - 1000
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: t0, messageStubType: WAMessageStubType.CIPHERTEXT }], true)
+  const after = Array.from({ length: 80 }, (_, i) => ({ key: { remoteJid: REFILL_PN, fromMe: false, id: `a${i}` }, messageTimestamp: t0 + 1 + i, message: { conversation: `m${i}` } }))
+  await s.upsert(after, true)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][1].id, 'a0')
+  await s.store.destroy()
+})
+
+test('refill: stops asking after 3 tries for the same gaps', async () => {
+  const { s, calls } = await refillSession(6)
+  const t0 = nowS() - 1000
+  await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: t0, messageStubType: WAMessageStubType.CIPHERTEXT }], true)
+  for (let i = 0; i < 5; i++) {
+    s.refilledAt.clear()
+    await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: false, id: `b${i}` }, messageTimestamp: t0 + 1 + i, message: { conversation: 'x' } }], true)
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  assert.equal(calls.length, 3)
+  await s.store.destroy()
+})

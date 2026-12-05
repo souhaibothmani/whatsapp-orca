@@ -49,11 +49,23 @@ export function isSilent(samples: Float32Array): boolean {
 const RECORDER = `
 ObjC.import('Foundation')
 ObjC.import('AVFoundation')
+// A class of AVFoundation: from the bridge when it names it, else by its name at run time (some
+// macOS versions bridge the framework without its classes, and $.AVCaptureDevice is undefined).
+function cls(name) {
+  if ($[name] !== undefined) return $[name]
+  $.NSBundle.bundleWithPath('/System/Library/Frameworks/AVFoundation.framework').load
+  const c = $.NSClassFromString(name)
+  return c && !c.isNil() ? c : null
+}
 function run(argv) {
   const out = argv[0], stopFile = argv[1], maxSeconds = Number(argv[2])
   // 'soun' is AVMediaTypeAudio. 2 = denied, 1 = restricted: recording would only give silence.
-  const allowed = $.AVCaptureDevice.authorizationStatusForMediaType('soun')
+  // Unknown (no class): the recorder below says so if it cannot record.
+  const Capture = cls('AVCaptureDevice')
+  const allowed = Capture ? Capture.authorizationStatusForMediaType('soun') : 3
   if (allowed === 1 || allowed === 2) return 'ERROR no microphone permission'
+  const Recorder = cls('AVAudioRecorder')
+  if (!Recorder) return 'ERROR this Mac does not give the recorder to scripts'
   const settings = $.NSMutableDictionary.alloc.init
   settings.setObjectForKey($.NSNumber.numberWithUnsignedInt(1819304813), 'AVFormatIDKey')
   settings.setObjectForKey($.NSNumber.numberWithDouble(48000), 'AVSampleRateKey')
@@ -62,7 +74,7 @@ function run(argv) {
   settings.setObjectForKey($.NSNumber.numberWithBool(false), 'AVLinearPCMIsFloatKey')
   settings.setObjectForKey($.NSNumber.numberWithBool(false), 'AVLinearPCMIsBigEndianKey')
   const error = Ref()
-  const rec = $.AVAudioRecorder.alloc.initWithURLSettingsError($.NSURL.fileURLWithPath(out), settings, error)
+  const rec = Recorder.alloc.initWithURLSettingsError($.NSURL.fileURLWithPath(out), settings, error)
   if (!rec || rec.isNil()) return 'ERROR could not open the microphone'
   rec.setMeteringEnabled(true)
   if (!rec.record) return 'ERROR no microphone permission'

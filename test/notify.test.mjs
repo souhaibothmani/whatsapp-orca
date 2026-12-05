@@ -19,7 +19,7 @@ test('notification: 1:1 text', () => {
   const n = noteFor('a1', ROBIN, msg({ text: 'Are you\nfree tomorrow?' }), name, null)
   assert.deepEqual(n, {
     title: 'Robin Vale',
-    subtitle: 'WhatsApp',
+    subtitle: undefined,
     body: 'Are you free tomorrow?',
     target: { acct: 'a1', chat: ROBIN, id: 'm1' },
     group: ROBIN
@@ -28,16 +28,16 @@ test('notification: 1:1 text', () => {
 
 test('notification: group with sender, mentions by name', () => {
   const n = noteFor('a1', GROUP, msg({ id: 'g2', from: SOFIA, text: 'On it @15550000002', mentions: [ROBIN] }), name, null)
-  assert.equal(n.title, 'Acme team')
-  assert.equal(n.subtitle, 'Sofia')
+  assert.equal(n.title, 'Sofia')
+  assert.equal(n.subtitle, 'Acme team')
   assert.equal(n.body, 'On it @Robin Vale')
   assert.deepEqual(n.target, { acct: 'a1', chat: GROUP, id: 'g2' })
   assert.equal(n.group, GROUP)
 })
 
 test('notification: several accounts name the account', () => {
-  assert.equal(noteFor('a1', ROBIN, msg({ text: 'hi' }), name, 'Business').subtitle, 'WhatsApp · Business')
-  assert.equal(noteFor('a1', GROUP, msg({ from: SOFIA, text: 'hi' }), name, 'Business').subtitle, 'Sofia · Business')
+  assert.equal(noteFor('a1', ROBIN, msg({ text: 'hi' }), name, 'Business').subtitle, 'Business')
+  assert.equal(noteFor('a1', GROUP, msg({ from: SOFIA, text: 'hi' }), name, 'Business').subtitle, 'Acme team · Business')
 })
 
 test('notification: media labels and captions', () => {
@@ -72,18 +72,18 @@ test('skip rules: muted chats, the chat open in a visible panel, own messages', 
 
 test('alerter command line', () => {
   const n = noteFor('a1', GROUP, msg({ from: SOFIA, kind: 'image', text: 'look' }), name, null)
-  const args = alerterArgs(n, '/x/assets/notify.png', 'whatsapp-orca')
-  assert.deepEqual(args.slice(0, 2), ['--title=Acme team', '--message=📷 Photo: look'])
-  assert.ok(args.includes('--subtitle=Sofia'))
+  const args = alerterArgs(n, '/x/assets/notify.png', 'whatsapp-orca', 'WhatsApp')
+  assert.deepEqual(args.slice(0, 2), ['--title=WhatsApp', '--message=📷 Photo: look'])
+  assert.ok(args.includes('--subtitle=Sofia · Acme team'))
   assert.ok(args.includes('--app-icon=/x/assets/notify.png'))
   assert.ok(args.includes(`--group=whatsapp-orca:${GROUP}`))
 })
 
-test('fallback without alerter: Orca notification with "title · subtitle", target pending once', async () => {
+test('fallback without alerter: Orca notification, the app as title, who and where over the text, target pending once', async () => {
   const { orca, events } = fakeOrca()
-  const notifier = createNotifier(orca, 'whatsapp-orca', new URL('../assets/notify.png', import.meta.url), { alerter: null })
+  const notifier = createNotifier(orca, 'whatsapp-orca', new URL('../assets/notify.png', import.meta.url), { alerter: null, app: 'WhatsApp' })
   await notifier.show(noteFor('a1', GROUP, msg({ id: 'g4', from: SOFIA, kind: 'voice' }), name, null))
-  assert.deepEqual(events, [{ event: 'notification', payload: { title: 'Acme team · Sofia', body: '🎤 Voice message' } }])
+  assert.deepEqual(events, [{ event: 'notification', payload: { title: 'WhatsApp', body: 'Sofia · Acme team\n🎤 Voice message' } }])
   assert.deepEqual(notifier.takePending(), { acct: 'a1', chat: GROUP, id: 'g4' })
   assert.equal(notifier.takePending(), null)
   notifier.dispose()
