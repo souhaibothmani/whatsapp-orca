@@ -118,6 +118,16 @@ const GROUP_TTL = 10 * 60_000
 /** Every group is asked again on a reconnect only after this long. */
 const GROUPS_EVERY = 15 * 60_000
 
+/**
+ * A raw message's recipient as [LID, number] when it was addressed by LID and carries the number
+ * (my own messages from the phone do: `recipient` and `recipient_pn`). Exported for tests.
+ */
+export function recipientLid(attrs: Record<string, string> | undefined): [string, string] | null {
+  const lid = attrs?.recipient
+  const pn = attrs?.recipient_pn
+  return lid?.endsWith('@lid') && pn?.endsWith('@s.whatsapp.net') ? [lid, pn] : null
+}
+
 export class Session {
   sock: WASocket | null = null
   status: Account['status'] = 'closed'
@@ -312,6 +322,13 @@ export class Session {
     sock.ev.on('contacts.upsert', (cs) => this.contacts(cs))
     sock.ev.on('contacts.update', (cs) => this.contacts(cs as Contact[]))
     sock.ev.on('lid-mapping.update', (m) => void this.mapLid(m.lid, m.pn))
+    // My own messages from the phone come to a contact's LID, and Baileys keeps only MY number as
+    // their other address; the raw message also carries the contact's number (recipient_pn). Read
+    // before Baileys decrypts it, so the message lands in the contact's chat, not a LID one.
+    ;(sock.ws as unknown as { on(e: string, f: (node: { attrs?: Record<string, string> }) => void): void }).on('CB:message', (node) => {
+      const pair = recipientLid(node?.attrs)
+      if (pair) void this.mapLid(pair[0], pair[1]).catch(() => undefined)
+    })
     sock.ev.on('messages.upsert', ({ messages, type }) => void this.upsert(messages, type === 'notify').catch((e) => this.log(`message not stored: ${(e as Error).message}`)))
     sock.ev.on('messages.update', (updates) => void this.updates(updates).catch((e) => this.log(`update not stored: ${(e as Error).message}`)))
     sock.ev.on('messages.reaction', (rs) => void this.reactions(rs).catch((e) => this.log(`reaction not stored: ${(e as Error).message}`)))
@@ -589,10 +606,11 @@ export class Session {
       byChat.set(chat, list)
     }
     this.regroup(byChat)
-    for (const [chat, list] of byChat) {
-      const meta = this.store.chat(chat)
+    for (const [filed, list] of byChat) {
+      const meta = this.store.chat(filed)
       meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))
-      const added = await this.store.add(chat, list)
+      const added = await this.store.add(filed, list)
+      const chat = this.store.canon(filed)
       await this.noteLast(chat)
       this.gapClosed(chat, list)
       if (added.length) this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), false)
@@ -642,12 +660,17 @@ export class Session {
       byChat.set(chat, list)
     }
     this.regroup(byChat)
-    for (const [chat, list] of byChat) {
-      const meta = this.store.chat(chat)
+    // Diagnosis of "my messages are gone": mine, filed under a LID no number is known for yet.
+    const lidMine = [...byChat].filter(([c]) => c.endsWith('@lid')).reduce((n, [, l]) => n + l.filter((m) => m.key.fromMe).length, 0)
+    if (lidMine) this.log(`${lidMine} of my messages kept in a chat known only by its LID (its number is not known yet)`)
+    for (const [filed, list] of byChat) {
+      const meta = this.store.chat(filed)
       meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))
       // My own message from another device means I read the chat there.
       if (list.some((m) => m.key.fromMe)) meta.unread = 0
-      const added = await this.store.add(chat, list)
+      const added = await this.store.add(filed, list)
+      // A LID mapped to its number meanwhile: the rest goes to the number's chat, as add() did.
+      const chat = this.store.canon(filed)
       await this.noteLast(chat)
       this.gapClosed(chat, list)
       void this.refill(chat).catch((e) => this.log(`gap refill failed: ${(e as Error).message}`))

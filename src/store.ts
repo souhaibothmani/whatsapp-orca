@@ -109,6 +109,12 @@ export class Store {
       delete this.meta.chats[l]
       const moved = await this.messages(l)
       if (moved.length) await this.add(p, moved)
+      // On disk under the number (and the mapping with it) before the LID's file goes: a worker
+      // stopped in between (an update) must not lose the moved messages. A message added for the
+      // LID meanwhile lands with the number (add() keys by canon).
+      await this.open.get(p)?.writer.flush()
+      await this.metaWriter.flush()
+      if (moved.length) this.log(`moved ${moved.length} messages from a chat known by its LID into its number`)
       await this.dropChatFile(l)
     }
     const c = this.meta.contacts[l]
@@ -122,7 +128,9 @@ export class Store {
 
   // ---------- chats ----------
 
-  chat(id: string): ChatMeta {
+  chat(raw: string): ChatMeta {
+    // Under today's id: a LID learned meanwhile must not bring back an empty chat of its own.
+    const id = this.canon(raw)
     return (this.meta.chats[id] ??= { id, unread: 0, t: 0, archived: false, pinned: 0, muteUntil: 0, readOnly: false })
   }
 
@@ -202,8 +210,9 @@ export class Store {
 
   /** Adds or replaces messages (same id), keeps time order and the newest PER_CHAT. */
   /** Adds or replaces messages; answers the new ones that were kept (not cut by PER_CHAT). */
-  async add(chat: string, msgs: WAMessage[]): Promise<WAMessage[]> {
-    const f = await this.file(chat)
+  async add(raw: string, msgs: WAMessage[]): Promise<WAMessage[]> {
+    // Under today's id: a message filed for a LID just mapped to its number lands with the number.
+    const f = await this.file(this.canon(raw))
     const byId = new Map(f.list.map((m, i) => [m.key.id, i]))
     const added: WAMessage[] = []
     for (const m of msgs) {
@@ -229,8 +238,8 @@ export class Store {
   }
 
   /** Changes one stored message; answers the changed message, or undefined when not stored. */
-  async update(chat: string, id: string, change: (m: WAMessage) => WAMessage): Promise<WAMessage | undefined> {
-    const f = await this.file(chat)
+  async update(raw: string, id: string, change: (m: WAMessage) => WAMessage): Promise<WAMessage | undefined> {
+    const f = await this.file(this.canon(raw))
     const i = f.list.findIndex((m) => m.key.id === id)
     if (i < 0) return undefined
     f.list[i] = change(f.list[i])
