@@ -90,3 +90,13 @@ test('emoji you use most', async () => {
   assert.deepEqual(topEmoji(addUsage(u, { '😂': 0, '🙏': 0, '🔥': 1 }, 9), 2), ['🔥', '🙏'])
   assert.equal(emojiName('👍🏽'), '+1')
 })
+
+test('accents: a held vowel goes through its Italian accents, capitals too', async () => {
+  const { accentOf } = await import('../panel/accent.js')
+  assert.deepEqual(['a', 'e', 'i', 'o', 'u'].map((k) => accentOf(k, 0)), ['à', 'è', 'ì', 'ò', 'ù'])
+  assert.equal(accentOf('e', 1), 'é')
+  assert.equal(accentOf('E', 0), 'È')
+  assert.equal(accentOf('E', 1), 'É')
+  assert.equal(accentOf('a', 1), null)
+  assert.equal(accentOf('x', 0), null)
+})
