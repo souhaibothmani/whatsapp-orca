@@ -2,9 +2,12 @@
 // for files). The same file in the Orca plugins of this set that copy files (Mail, WhatsApp):
 // change it in one, copy it to all.
 //
-// On macOS the files are written to a folder of their own and put on the clipboard as files, with
-// the text: pasted in Finder, Mail, Claude or a chat they come as files, pasted in a text field the
-// text comes. Elsewhere only the text is copied.
+// On macOS the files are written to a folder of their own and put on the clipboard as Finder puts
+// copied files: the file URLs, and as text their names, one per line. Orca (its terminal and its
+// chat) takes files only that way; with any other text it pastes the text and drops the files. So
+// the copied text goes along as a .txt file of its own (`textFile`), and pasted in Orca, Finder,
+// Mail or a chat everything comes as files; a plain text field gets the names only (the plugins
+// offer "Copy text" for that). Without files, and off macOS, only the text is copied.
 
 /** A file to copy: its name and its bytes. */
 export type ClipFile = { name: string; data: Uint8Array }
@@ -14,14 +17,17 @@ const KEEP_MS = 24 * 3600_000
 /** A copy that takes longer than this is stopped. */
 const COPY_MS = 10_000
 
-/** Puts the text (in the first item) and the files (as file URLs) on the general pasteboard. */
+/**
+ * Puts the files (as file URLs) on the general pasteboard, and as text their names, one per line,
+ * as Finder does. The names are taken from the URLs themselves, so they are what Orca reads back.
+ */
 const PASTE = `
 ObjC.import('AppKit')
 function run(argv) {
-  const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
-  const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)
-  const items = [text]
-  for (const p of argv) items.push($.NSURL.fileURLWithPath(p))
+  const urls = argv.map((p) => $.NSURL.fileURLWithPath(p))
+  const names = urls.map((u) => ObjC.unwrap(u.path.lastPathComponent)).join('\\n')
+  const items = [$(names)]
+  for (const u of urls) items.push(u)
   const pb = $.NSPasteboard.generalPasteboard
   pb.clearContents
   return pb.writeObjects($(items)) ? 'OK' : 'ERROR'
@@ -44,7 +50,9 @@ const EXT = /\.[^.\s]{1,10}$/
 
 /** A file name with no path in it, no characters Finder refuses, at most 200 bytes, extension kept. */
 export function safeName(name: string, fallback = 'file'): string {
+  // NFC: the name on the clipboard and the file's own name compare the same (macOS keeps it as written).
   let clean = String(name ?? '')
+    .normalize('NFC')
     .replace(/[/\\:\0-\x1f]/g, '_')
     .trim()
     .replace(/^\.+/, '')
@@ -107,11 +115,14 @@ export async function clearCopies(dir: string, olderMs = KEEP_MS): Promise<void>
 }
 
 /**
- * Copies `text` and `files`. `dir` is the plugin's folder for copied files (kept a day). Answers
- * whether the files went on the clipboard too; throws when not even the text could be copied.
+ * Copies `text` and `files`. `dir` is the plugin's folder for copied files (kept a day). With files
+ * (on macOS) the text goes as a file named `textFile` first, when one is named and the text is not
+ * empty, and the clipboard's text is the files' names (see the top of this file). Answers whether
+ * the files went on the clipboard; throws when not even the text could be copied.
  */
-export async function copyToClipboard(text: string, files: ClipFile[], dir: string): Promise<{ files: boolean }> {
+export async function copyToClipboard(text: string, files: ClipFile[], dir: string, options: { textFile?: string } = {}): Promise<{ files: boolean }> {
   if (process.platform === 'darwin' && files.length) {
+    if (options.textFile && text.trim()) files = [{ name: options.textFile, data: new TextEncoder().encode(text) }, ...files]
     const { mkdir, writeFile } = await import('node:fs/promises')
     const { join } = await import('node:path')
     await clearCopies(dir)
@@ -137,7 +148,7 @@ export async function copyToClipboard(text: string, files: ClipFile[], dir: stri
       // A file that cannot be written (a full disk): the text is still copied, below.
       paths.length = 0
     }
-    if (paths.length && (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', PASTE, ...paths], text, 'OK'))) return { files: true }
+    if (paths.length && (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', PASTE, ...paths], '', 'OK'))) return { files: true }
   }
   for (const [bin, args] of TEXT_ONLY[process.platform] ?? []) if (await run(bin, args, text)) return { files: false }
   throw Object.assign(new Error('No clipboard here.'), { code: 'unavailable' })

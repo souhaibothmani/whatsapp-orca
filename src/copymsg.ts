@@ -4,7 +4,7 @@
 import type { Msg } from './protocol.ts'
 
 /** Past this, the file is not copied (the text is). The same cap as the panel's save. */
-export const COPY_MAX = 64 * 1024 * 1024
+export const COPY_MAX = 100 * 1024 * 1024
 /** A file that takes longer than this to download is left out; the copy stays under Orca's 120 s. */
 export const COPY_MEDIA_MS = 80_000
 
@@ -130,6 +130,12 @@ export function copyFileName(msg: Pick<Msg, 'kind' | 'media' | 't'>, chat: strin
   return `${chat.trim() || 'WhatsApp'} ${stamp}.${extOf(mime)}`
 }
 
+/** The message's text as a file beside its own: "<chat> <yyyy-mm-dd hh.mm> message.txt". */
+export function textFileName(msg: Pick<Msg, 't'>, chat: string, at: Date = new Date(msg.t * 1000)): string {
+  const stamp = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}.${two(at.getMinutes())}`
+  return `${chat.trim().slice(0, 120) || 'WhatsApp'} ${stamp} message.txt`
+}
+
 export type CopyResult = {
   /** Files put on the clipboard (0 or 1). */
   files: number
@@ -143,7 +149,7 @@ export type CopyDeps = {
   /** The message's file, from the worker's cache or a download. */
   media: () => Promise<{ buf: Uint8Array; mime: string }>
   /** Puts the text and the files on the clipboard (src/clip.ts copyToClipboard). */
-  copy: (text: string, files: { name: string; data: Uint8Array }[]) => Promise<{ files: boolean }>
+  copy: (text: string, files: { name: string; data: Uint8Array }[], options?: { textFile?: string }) => Promise<{ files: boolean }>
   platform?: string
   mediaMs?: number
   log?: (m: string) => void
@@ -158,7 +164,7 @@ export async function copyMessage(msg: Msg, who: CopyWho, deps: CopyDeps): Promi
   if (msg.media) {
     if (msg.viewOnce) reason = 'a "view once" file opens only on the phone'
     else if (platform !== 'darwin') reason = 'files are copied on macOS only'
-    else if (msg.media.size > COPY_MAX) reason = 'the file is over 64 MB'
+    else if (msg.media.size > COPY_MAX) reason = 'the file is over 100 MB'
     else {
       let timer: NodeJS.Timeout | undefined
       try {
@@ -166,7 +172,7 @@ export async function copyMessage(msg: Msg, who: CopyWho, deps: CopyDeps): Promi
           deps.media(),
           new Promise<never>((_, no) => (timer = setTimeout(() => no(Object.assign(new Error('slow'), { slow: true })), deps.mediaMs ?? COPY_MEDIA_MS)))
         ])
-        if (got.buf.length > COPY_MAX) reason = 'the file is over 64 MB'
+        if (got.buf.length > COPY_MAX) reason = 'the file is over 100 MB'
         else files.push({ name: copyFileName(msg, who.chat, msg.media.mime || got.mime), data: got.buf })
       } catch (e) {
         deps.log?.(`copy: file not loaded: ${(e as Error).message}`)
@@ -176,7 +182,10 @@ export async function copyMessage(msg: Msg, who: CopyWho, deps: CopyDeps): Promi
       }
     }
   }
-  const done = await deps.copy(text, files)
+  // With its file, the text goes along as a .txt only when the message says something itself (a
+  // photo alone pastes as the photo alone): pasted in Orca, files come only without other text.
+  const own = !!(msg.text.trim() || msg.transcript?.trim())
+  const done = await deps.copy(text, files, own ? { textFile: textFileName(msg, who.chat) } : {})
   if (files.length && !done.files) reason = 'the file did not go on the clipboard'
   const copied = files.length && done.files ? files.length : 0
   return { files: copied, textOnly: !!msg.media && !copied, reason: copied ? null : reason }

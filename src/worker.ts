@@ -26,8 +26,8 @@ import { PER_CHAT } from './store.ts'
 const LIST_KEY = 'accounts'
 /** Pieces of a file the worker hands the panel: base64 stays under Orca's 1 MiB answer. */
 export const PART_BYTES = 600 * 1024
-/** The panel's save dialog takes up to 64 MiB. */
-export const MEDIA_MAX = 64 * 1024 * 1024
+/** Files opened, copied or sent here, at most (Orca's save dialog itself stops at 64 MiB). */
+export const MEDIA_MAX = 100 * 1024 * 1024
 /** Files kept in memory for the panel's pieces; the least used go past this (they stay on disk). */
 const MEDIA_CACHE = 32 * 1024 * 1024
 /** A file used this recently is not taken out of memory (its next piece is coming). */
@@ -479,9 +479,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         const msg = s.msg(chat, m)
         if (isViewOnce(m.message)) bad('A "view once" message opens only on the phone')
         if (!msg.media) bad('This message has no file')
-        if (msg.media.size > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 64 MB). Open it on the phone.'), { code: 'invalid_params' })
+        if (msg.media.size > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 100 MB). Open it on the phone.'), { code: 'invalid_params' })
         const buf = await s.download(m)
-        if (buf.length > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 64 MB).'), { code: 'invalid_params' })
+        if (buf.length > MEDIA_MAX) throw Object.assign(new Error('This file is too large to open here (over 100 MB).'), { code: 'invalid_params' })
         const entry = { buf, mime: msg.media.mime, at: Date.now() }
         // Kept on disk too: the next start opens it without a download.
         await disk.put(`${chat}/${id}`, buf, msg.media.mime).catch((e) => log(`file not cached: ${(e as Error).message}`))
@@ -727,7 +727,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     return copyMessage({ ...msg, viewOnce: msg.viewOnce || isViewOnce(m.message) }, who, {
       media: () => mediaOf(s, chat, id),
-      copy: (text, files) => copyToClipboard(text, files, join(dataRoot(), 'copies')),
+      copy: (text, files, options) => copyToClipboard(text, files, join(dataRoot(), 'copies'), options),
       log
     })
   })
@@ -775,7 +775,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const s = session(input.acct)
     if (!isJid(input.chat)) bad('chat is required')
     const chat = s.store.canon(input.chat)
-    if (!Number.isInteger(input.size) || input.size <= 0 || input.size > MEDIA_MAX) bad('Files up to 64 MB')
+    if (!Number.isInteger(input.size) || input.size <= 0 || input.size > MEDIA_MAX) bad('Files up to 100 MB')
     if (typeof input.name !== 'string' || !input.name || input.name.length > 255) bad('A file name is required')
     const id = randomBytes(8).toString('hex')
     const u: Upload = {

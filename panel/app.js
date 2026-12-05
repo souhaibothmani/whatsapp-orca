@@ -79,7 +79,7 @@ async function request(name, input, options) {
 const LONG = { timeoutMs: 120_000 }
 /** Files go to the worker in pieces: Orca caps a panel request at 66,560 bytes. */
 const CHUNK_BYTES = 45 * 1024
-const UPLOAD_MAX = 64 * 1024 * 1024
+const UPLOAD_MAX = 100 * 1024 * 1024
 /** Pictures and stickers up to this size load by themselves, as in WhatsApp. */
 const AUTO_BYTES = 4 * 1024 * 1024
 const MEDIA_KEEP = 150 * 1024 * 1024
@@ -1617,10 +1617,24 @@ function document_(m) {
   )
 }
 
+/** Orca's save dialog takes at most 64 MiB: a bigger file goes by Copy message (pasted in Finder). */
+const SAVE_MAX = 64 * 1024 * 1024
+const TOO_BIG_TO_SAVE = /Mac/.test(navigator.userAgent)
+  ? 'Orca saves files up to 64 MB. Use Copy message, then paste in Finder.'
+  : 'Orca saves files up to 64 MB. Open it on the phone.'
+
 async function saveFile(m) {
   const name = m.media?.name || `${m.kind}-${m.id}`
+  if ((m.media?.size ?? 0) > SAVE_MAX) {
+    S.error = TOO_BIG_TO_SAVE
+    return render()
+  }
   try {
     const e = await fetchMedia(m)
+    if (e.blob.size > SAVE_MAX) {
+      S.error = TOO_BIG_TO_SAVE
+      return render()
+    }
     const data = await e.blob.arrayBuffer()
     await orca.files?.saveAs({ suggestedName: name, mimeType: e.mime || undefined, data })
   } catch (err) {
@@ -1747,7 +1761,9 @@ function actions(m) {
     iconButton('smile', 'More reactions', () => ((S.emojiFor = m.id), (S.emojiQuery = ''), render(), root.querySelector('[data-k="emoji-q"]')?.focus())),
     readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
     FORWARDABLE.has(m.kind) && !m.viewOnce ? iconButton('forward', 'Forward', () => openForward(m)) : null,
-    m.text ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text) ? 'Copied' : 'Copy failed')) : null,
+    m.text || m.transcript
+      ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text || m.transcript) ? 'Copied' : 'Copy failed'))
+      : null,
     iconButton('clipboard', 'Copy message', () => void copyMessage(m)),
     canEdit ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     m.fromMe ? iconButton('trash', 'Delete for everyone', () => ((S.confirm = { text: 'Delete this message for everyone?', label: 'Delete', action: () => request('message.delete', { acct: S.nav.acct, chat: chat.id, id: m.id }) }), render())) : null,
@@ -2203,7 +2219,7 @@ async function addFiles(files) {
       break
     }
     if (file.size > UPLOAD_MAX) {
-      S.error = `${file.name} is over 64 MB.`
+      S.error = `${file.name} is over 100 MB.`
       continue
     }
     const f = { file, name: file.name || 'file', size: file.size, mime: file.type || 'application/octet-stream', asDocument: false, preview: null, thumb: null, url: null }
@@ -2320,9 +2336,17 @@ async function upload(f, caption, replyTo, to) {
       await request('upload.part', { uploadId, index: n, data: bytesToBase64(bytes.subarray(i, i + CHUNK_BYTES)) })
       f.progress = Math.min(1, (i + CHUNK_BYTES) / bytes.length)
     }
-    return await request('upload.finish', { uploadId }, LONG)
   } catch (e) {
     void request('upload.cancel', { uploadId }).catch(() => undefined)
+    throw e
+  }
+  try {
+    return await request('upload.finish', { uploadId }, LONG)
+  } catch (e) {
+    // A big file on a slow line: the worker may still be sending it. Not cancelled, and said so,
+    // so it is not sent twice.
+    if (e?.code === 'timeout' || /timed? ?out/i.test(String(e?.message ?? '')))
+      throw Object.assign(new Error(`${f.name} may still be on its way: check the chat before you send it again.`), { code: 'unavailable' })
     throw e
   }
 }
