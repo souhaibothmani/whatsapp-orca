@@ -2845,15 +2845,56 @@ document.addEventListener('click', () => {
   }
 })
 
-// Files dropped on the chat are attached.
-document.addEventListener('dragover', (e) => {
-  if (S.nav.screen === 'chat' && e.dataTransfer?.types?.includes('Files')) e.preventDefault()
-})
-document.addEventListener('drop', (e) => {
-  if (S.nav.screen !== 'chat' || !e.dataTransfer?.files?.length) return
-  e.preventDefault()
-  void addFiles([...e.dataTransfer.files])
-})
+// Drag a screenshot or a file anywhere onto a chat: it becomes an attachment, as the paperclip
+// does (as in the Slack plugin). One fixed overlay outside the redrawn tree, shown by a class:
+// redraws during the drag (new messages, events) replace the nodes under the pointer and would
+// break any enter/leave counting.
+// Not under a window (picture, Forward, Delete), and not while a message is edited or a voice
+// message is recorded: there the paperclip is hidden too.
+const inChat = () => S.nav.screen === 'chat' && !S.lightbox && !S.forward && !S.confirm && !S.editing && !S.rec
+// A picture dragged from the chat itself also says "Files": it carries its own mark, which goes
+// with the drag (a flag could stay set when a redraw removes the dragged node before dragend).
+const INSIDE = 'application/x-whatsapp-orca-inside'
+document.addEventListener('dragstart', (e) => e.dataTransfer?.setData(INSIDE, '1'))
+const hasFiles = (e) => {
+  const types = [...(e.dataTransfer?.types ?? [])]
+  return types.includes('Files') && !types.includes(INSIDE)
+}
+const dropZone = h('div', { class: 'drop-zone', 'aria-hidden': 'true' }, icon('clip'), h('span', {}, 'Drop to attach'))
+document.body.append(dropZone)
+let dragTimer = null
+const showDrop = (on) => {
+  document.body.classList.toggle('dragging', on)
+  clearTimeout(dragTimer)
+  // dragover comes every ~50 ms while a file is over the panel; when it stops, so does the overlay.
+  if (on) dragTimer = setTimeout(() => showDrop(false), 150)
+}
+// Capture: the message box and other fields do not take the file first.
+document.addEventListener(
+  'dragover',
+  (e) => {
+    if (!hasFiles(e)) return
+    // Always: without it the frame would open the dropped file instead.
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = inChat() ? 'copy' : 'none'
+    showDrop(inChat())
+  },
+  true
+)
+document.addEventListener('dragend', () => showDrop(false))
+document.addEventListener(
+  'drop',
+  (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    showDrop(false)
+    if (!inChat()) return
+    const files = [...(e.dataTransfer?.files ?? [])]
+    if (files.length) void addFiles(files)
+  },
+  true
+)
 
 /** Tells the worker which chat this panel shows while visible: no notification for it. */
 async function sendFocus() {
