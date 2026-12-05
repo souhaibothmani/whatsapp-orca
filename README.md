@@ -27,7 +27,8 @@ here. The phone stays the main device.
      jump there), time, speed 1×, 1.5×, 2× (kept between starts); one voice plays at a time.
      **Transcribe** turns one into text, on this computer: no audio leaves it (see below).
    - **Documents**: a card with name, size and the first page when WhatsApp gives one. Save opens
-     Orca's save dialog; text files (txt, csv, json…) and pictures also preview in the panel.
+     Orca's save dialog (up to 64 MB, Orca's own limit; bigger files: Copy message, then paste in
+     Finder); text files (txt, csv, json…) and pictures also preview in the panel.
    - The emoji picker (composer and reactions) starts with **Frequently used**: your five most
      used emoji. The first time it reads your messages and reactions kept here; then every reaction
      and every message you send counts.
@@ -38,7 +39,10 @@ here. The phone stays the main device.
      open, and stay, on the phone.
      Arrow Up in the empty box edits your last message (within 15 minutes).
      **Copy message** puts the sender (and number), chat, date, text and, on a Mac, the file itself
-     (photo, video, voice, document, sticker; up to 64 MB) on the clipboard; elsewhere the text only.
+     (photo, video, voice, document, sticker; up to 100 MB) on the clipboard; elsewhere the text only.
+     With a file, the clipboard holds files as Finder does (the text, when the message has some of
+     its own, as a .txt beside the file): pasted in Orca (terminal or chat), Finder or a chat, they
+     come as files; a plain text field gets the file names. **Copy text** copies the text alone.
    - **Voice messages out** (macOS): with the box empty the microphone shows where Send is, as in
      WhatsApp. Click it to record: a red dot, the time and the live level show; the bin (or Esc)
      throws the recording away, the arrow sends it as a real voice message (Ogg Opus with its sound
@@ -47,7 +51,7 @@ here. The phone stays the main device.
      Privacy & Security → Microphone). Orca's panel frame gets no microphone, so the plugin's worker
      records through macOS's own `osascript` (JavaScript for Automation, AVFoundation).
    - **Send**: Enter sends, Shift+Enter adds a line. The paperclip (or paste, or drop) attaches up to
-     10 files of any type, up to 64 MB each; photos and MP4 videos go as photos and videos unless
+     10 files of any type, up to 100 MB each; photos and MP4 videos go as photos and videos unless
      you tick "As file". The text goes with the first file.
 4. **Search**: Cmd+F (Ctrl+F) or the magnifier searches chats by name or number, and the messages
    kept here: text, captions, file names and transcripts. A result opens its chat at the message. The panel takes the keyboard when

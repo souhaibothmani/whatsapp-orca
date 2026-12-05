@@ -165,7 +165,7 @@ const copyFrom = async (sel) => {
 }
 for (const [sel, id, said] of [
   ['.msg:has-text("Screenshot of the error")', 'g4', 'Copied with the file'],
-  ['.msg:has(.player)', 'g5', 'Copied (text only): the file is over 64 MB'],
+  ['.msg:has(.player)', 'g5', 'Copied (text only): the file is over 100 MB'],
   ['.msg:has-text("Fixed, redeploying now.")', 'g9', 'Copied']
 ]) {
   await copyFrom(sel)

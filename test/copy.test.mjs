@@ -63,7 +63,7 @@ function deps(x = {}) {
     calls,
     platform: 'darwin',
     media: async () => ({ buf: new Uint8Array([1, 2, 3]), mime: 'image/jpeg' }),
-    copy: async (text, files) => (calls.push({ text, files }), { files: files.length > 0 }),
+    copy: async (text, files, options) => (calls.push({ text, files, textFile: options?.textFile }), { files: files.length > 0 }),
     ...x
   }
 }
@@ -75,15 +75,23 @@ test('message.copy: the file goes with the text on a Mac', async () => {
   assert.equal(d.calls[0].files[0].name, 'Family 2026-12-05 19.40.jpg')
   assert.deepEqual([...d.calls[0].files[0].data], [1, 2, 3])
   assert.ok(d.calls[0].text.endsWith('the view\n[photo]'))
+  // Its caption goes along as a .txt file (pasted in Orca, files come only with no other text).
+  assert.equal(d.calls[0].textFile, 'Family 2026-12-05 19.40 message.txt')
+})
+
+test('message.copy: a photo alone goes alone (no .txt beside it)', async () => {
+  const d = deps()
+  await copyMessage(msg({ kind: 'image', text: '', media: media() }), inGroup, d)
+  assert.equal(d.calls[0].textFile, undefined)
 })
 
 test('message.copy: text only, and why', async () => {
   // Plain text: nothing to leave out.
   assert.deepEqual(await copyMessage(msg({ text: 'hi' }), inGroup, deps()), { files: 0, textOnly: false, reason: null })
-  // Over 64 MB: no download at all.
+  // Over 100 MB: no download at all.
   let asked = 0
   const big = deps({ media: async () => (asked++, { buf: new Uint8Array(1), mime: 'video/mp4' }) })
-  assert.deepEqual(await copyMessage(msg({ kind: 'video', media: media({ size: 65 * 1024 * 1024 }) }), inGroup, big), { files: 0, textOnly: true, reason: 'the file is over 64 MB' })
+  assert.deepEqual(await copyMessage(msg({ kind: 'video', media: media({ size: 101 * 1024 * 1024 }) }), inGroup, big), { files: 0, textOnly: true, reason: 'the file is over 100 MB' })
   assert.equal(asked, 0)
   assert.equal(big.calls[0].files.length, 0)
   // Not a Mac: the text only, without downloading.

@@ -115,7 +115,7 @@ const handlers = {
   'message.forward': ({ to }) => ({ sent: to.length }),
   'message.edit': () => ({ ok: true }),
   // As the worker: the photo goes with its file, the voice message is "too large", the rest is text.
-  'message.copy': ({ id }) => (id === 'g4' ? { files: 1, textOnly: false, reason: null } : id === 'g5' ? { files: 0, textOnly: true, reason: 'the file is over 64 MB' } : { files: 0, textOnly: false, reason: null }),
+  'message.copy': ({ id }) => (id === 'g4' ? { files: 1, textOnly: false, reason: null } : id === 'g5' ? { files: 0, textOnly: true, reason: 'the file is over 100 MB' } : { files: 0, textOnly: false, reason: null }),
   'chat.read': () => ({ ok: true }),
   'chat.focus': () => ({ ok: true }),
   'chat.start': ({ phone }) => ({ chat: `${phone.replace(/\D/g, '')}@s.whatsapp.net` }),

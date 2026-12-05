@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "whatsapp-orca",
   "name": "WhatsApp",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "WhatsApp and WhatsApp Business in the Orca sidebar, linked with a QR code: chats, groups, photos, files, voice messages with transcripts made on your computer.",
   "engines": {
     "orca": ">=1.4.274"
