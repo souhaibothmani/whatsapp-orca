@@ -51,9 +51,9 @@ export function noteText(msg: Pick<Msg, 'kind' | 'text' | 'media' | 'poll' | 'lo
  */
 export function noteFor(acct: string, chat: string, msg: Msg, name: (jid: string) => string, account: string | null): Note {
   const group = chat.endsWith('@g.us')
-  const title = group ? name(chat) : msg.from ? name(msg.from) : name(chat)
-  const where = account ? ` · ${account}` : ''
-  const subtitle = group ? (msg.from ? name(msg.from) : 'Group') + where : account ? `WhatsApp · ${account}` : 'WhatsApp'
+  // Who, then where: the sender, then the group (and the account when there are several).
+  const title = msg.from ? name(msg.from) : group ? 'Group' : name(chat)
+  const subtitle = [group ? name(chat) : '', account ?? ''].filter(Boolean).join(' · ') || undefined
   // "@391234…" in the text becomes the member's name, as in the chat.
   const body = (noteText(msg) || 'New message').replace(/@(\d{5,})/g, (all, d: string) => {
     const j = msg.mentions.find((x) => x.split('@')[0].split(':')[0] === d)

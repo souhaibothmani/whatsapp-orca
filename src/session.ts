@@ -129,6 +129,18 @@ export class Session {
   private retry: NodeJS.Timeout | null = null
   private pairingAsked = false
   private wasOpen = false
+  /**
+   * Messages this device could not decrypt (Baileys gives only a CIPHERTEXT line, and asks the
+   * sender again): chat -> message id -> its time. The phone sends them again on request.
+   */
+  private undecrypted = new Map<string, Map<string, number>>()
+  /** When each chat last asked the phone to fill such a gap. */
+  private refilledAt = new Map<string, number>()
+  private refillLater = new Set<string>()
+  /** Requests to the phone for gaps in the last minute, all chats together (after a reconnect many can come at once). */
+  private refills: number[] = []
+  /** Requests already made per chat for its current gaps: after 3 the phone is left alone. */
+  private refillTries = new Map<string, number>()
   /** Linked in this worker's life (not an account kept from before): its history is coming. */
   private newLink = false
   private syncQuiet: NodeJS.Timeout | null = null
@@ -582,6 +594,7 @@ export class Session {
       meta.t = Math.max(meta.t, ...list.map((m) => num(m.messageTimestamp)))
       const added = await this.store.add(chat, list)
       await this.noteLast(chat)
+      this.gapClosed(chat, list)
       if (added.length) this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), false)
     }
     this.store.touch()
@@ -617,6 +630,12 @@ export class Session {
       const chat = this.chatOf(m.key)
       if (chat === 'status@broadcast' || chat.endsWith('@newsletter')) continue
       if (m.pushName && !m.key.fromMe) this.notePush(m)
+      if (m.messageStubType === WAMessageStubType.CIPHERTEXT) {
+        this.noteUndecrypted(chat, m)
+        continue
+      }
+      // Decrypted after all, even a reaction or an edit that is not shown: no gap any more.
+      this.gapClosed(chat, [m])
       if (!isShown(m)) continue
       const list = byChat.get(chat) ?? []
       list.push(m)
@@ -630,6 +649,8 @@ export class Session {
       if (list.some((m) => m.key.fromMe)) meta.unread = 0
       const added = await this.store.add(chat, list)
       await this.noteLast(chat)
+      this.gapClosed(chat, list)
+      void this.refill(chat).catch((e) => this.log(`gap refill failed: ${(e as Error).message}`))
       if (!added.length) continue
       this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), live)
       const theirs = added.filter(isIncoming)
@@ -821,13 +842,92 @@ export class Session {
     if (last) await sock.chatModify({ markRead: true, lastMessages: [{ key: last.key, messageTimestamp: last.messageTimestamp }] }, chat).catch((e) => this.log(`mark read on phone failed: ${(e as Error).message}`))
   }
 
-  /** Asks the phone for older messages of a chat; they arrive through the history event. */
+  private noteUndecrypted(chat: string, m: WAMessage): void {
+    const gaps = this.undecrypted.get(chat) ?? new Map<string, number>()
+    // A new gap gets its own tries, even after the old ones gave up.
+    if (!gaps.has(m.key.id!)) this.refillTries.delete(chat)
+    gaps.set(m.key.id!, num(m.messageTimestamp) || Math.floor(Date.now() / 1000))
+    this.undecrypted.set(chat, gaps)
+    this.log(`message not decrypted in a chat (${m.key.fromMe ? 'mine' : 'theirs'}): asking the phone again later`)
+  }
+
+  /** A gap noted under a LID that is now known by its number moves to that chat. */
+  private rekeyGaps(): void {
+    for (const [key, gaps] of [...this.undecrypted]) {
+      const to = this.store.canon(key)
+      if (to === key) continue
+      this.undecrypted.delete(key)
+      this.undecrypted.set(to, new Map([...(this.undecrypted.get(to) ?? []), ...gaps]))
+    }
+  }
+
+  /** Messages that arrived after all (the retry worked, or the phone sent them again). */
+  private gapClosed(chat: string, list: WAMessage[]): void {
+    this.rekeyGaps()
+    const gaps = this.undecrypted.get(chat)
+    if (!gaps) return
+    for (const m of list) if (m.key.id) gaps.delete(m.key.id)
+    if (gaps.size) return
+    this.undecrypted.delete(chat)
+    this.refillTries.delete(chat)
+  }
+
+  /**
+   * A chat with a message this device could not read: once a later message is here, asks the
+   * phone for the messages before that one (they come back through the history event, decrypted
+   * by the phone). Not before 20 s (Baileys' own retry may still bring it), at most once a minute.
+   */
+  private async refill(chat: string): Promise<void> {
+    this.rekeyGaps()
+    const gaps = this.undecrypted.get(chat)
+    const sock = this.sock
+    if (!gaps?.size || !sock || this.status !== 'open') return
+    const now = Date.now() / 1000
+    // A gap the phone never filled in a day stays as it is.
+    for (const [id, t] of gaps) if (now - t > 86_400) gaps.delete(id)
+    if (!gaps.size) {
+      this.undecrypted.delete(chat)
+      this.refillTries.delete(chat)
+      return
+    }
+    const tries = this.refillTries.get(chat) ?? 0
+    if (tries >= 3) return
+    const last = Math.max(...gaps.values())
+    if (now - last < 20) {
+      if (!this.refillLater.has(chat)) {
+        this.refillLater.add(chat)
+        setTimeout(() => {
+          this.refillLater.delete(chat)
+          void this.refill(chat).catch((e) => this.log(`gap refill failed: ${(e as Error).message}`))
+        }, 21_000).unref?.()
+      }
+      return
+    }
+    // Waits longer after each try: 1, then 5 minutes.
+    if (Date.now() - (this.refilledAt.get(chat) ?? 0) < (tries > 1 ? 5 : 1) * 60_000) return
+    this.refills = this.refills.filter((t) => Date.now() - t < 60_000)
+    if (this.refills.length >= 5) return
+    const list = await this.store.messages(chat)
+    // From the first message after the newest gap back: the gaps are inside the 50 (unless 50
+    // other messages lie between them).
+    const anchor = list.find((m) => num(m.messageTimestamp) > last)
+    if (!anchor) return
+    this.refilledAt.set(chat, Date.now())
+    this.refillTries.set(chat, tries + 1)
+    this.refills.push(Date.now())
+    await sock.fetchMessageHistory(50, anchor.key, num(anchor.messageTimestamp) * 1000).catch((e) => this.log(`gap refill failed: ${(e as Error).message}`))
+  }
+
+  /**
+   * Asks the phone for older messages of a chat; they arrive through the history event. The
+   * request's field is oldestMsgTimestampMs: milliseconds (as WhatsApp Web and whatsmeow send it).
+   */
   async askOlder(chat: string): Promise<boolean> {
     const sock = this.sock
     const list = await this.store.messages(chat)
     const oldest = list[0]
     if (!sock || this.status !== 'open' || !oldest) return false
-    await sock.fetchMessageHistory(50, oldest.key, oldest.messageTimestamp ?? 0)
+    await sock.fetchMessageHistory(50, oldest.key, num(oldest.messageTimestamp) * 1000)
     return true
   }
 

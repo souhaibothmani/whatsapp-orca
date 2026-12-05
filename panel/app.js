@@ -5,6 +5,7 @@ import { keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
 import { openLink } from './links.js'
 import {
   QUICK_REACTIONS,
+  PINNED_EMOJI,
   blocks,
   clock,
   colorOf,
@@ -1133,7 +1134,7 @@ function message(m, first, auto) {
     'div',
     { class: `msg${mine ? ' mine' : ''}${first ? ' first' : ''}${found ? ' found' : ''}`, key: `m-${m.id}` },
     group && !mine ? (first ? avatar(m.from, N(m.from), 'xs') : h('span', { class: 'avatar-gap' })) : null,
-    h('div', { class: `bubble kind-${m.kind}${m.media?.round && !m.viewOnce ? ' round' : ''}` }, parts, meta, actions(m)),
+    h('div', { class: `bubble kind-${m.kind}${m.media?.round && !m.viewOnce ? ' round' : ''}`, onmouseenter: actionsSide }, parts, meta, actions(m)),
     reactions
   )
 }
@@ -1560,7 +1561,7 @@ function audio(m) {
 }
 
 function sttLabel(st) {
-  if (st.stage === 'download') return `Downloading the speech model (first time only, about 260 MB)${st.percent !== null && st.percent !== undefined ? ` ${st.percent}%` : '…'}`
+  if (st.stage === 'download') return `Downloading the speech model (first time only, about 1.1 GB)${st.percent !== null && st.percent !== undefined ? ` ${st.percent}%` : '…'}`
   if (st.stage === 'load') return 'Loading the speech model…'
   if (st.stage === 'transcribe') return 'Transcribing…'
   return 'Getting the audio…'
@@ -1757,7 +1758,7 @@ function actions(m) {
   return h(
     'div',
     { class: 'actions', onclick: (e) => e.stopPropagation() },
-    QUICK_REACTIONS.slice(0, 3).map((em) => h('button', { class: 'quick', 'aria-label': `React ${em}`, tip: `React ${em}`, onclick: () => react(m, em) }, em)),
+    QUICK_REACTIONS.slice(0, 4).map((em) => h('button', { class: 'quick', 'aria-label': `React ${em}`, tip: `React ${em}`, onclick: () => react(m, em) }, em)),
     iconButton('smile', 'More reactions', () => ((S.emojiFor = m.id), (S.emojiQuery = ''), render(), root.querySelector('[data-k="emoji-q"]')?.focus())),
     readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
     FORWARDABLE.has(m.kind) && !m.viewOnce ? iconButton('forward', 'Forward', () => openForward(m)) : null,
@@ -1770,6 +1771,13 @@ function actions(m) {
     m.media ? iconButton('download', 'Save file', () => saveFile(m)) : null,
     S.emojiFor === m.id ? emojiPicker((em) => react(m, em)) : null
   )
+}
+
+/** A bubble at the top of the chat shows its actions below it: above, the chat's head would hide them. */
+function actionsSide(e) {
+  const bubble = e.currentTarget
+  const body = root.querySelector('[data-k="body"]')
+  if (body) bubble.classList.toggle('actions-below', bubble.getBoundingClientRect().top - body.getBoundingClientRect().top < 32)
 }
 
 function startReply(m) {
@@ -1866,7 +1874,7 @@ async function seedEmojiUsage() {
 
 function emojiPicker(pick) {
   const list = searchEmoji(S.emojiQuery, 64)
-  const favs = S.emojiQuery.trim() ? [] : topEmoji(S.emojiUsage, 5)
+  const favs = S.emojiQuery.trim() ? [] : [...new Set([...topEmoji(S.emojiUsage, 5), ...PINNED_EMOJI])]
   const button = (x) => h('button', { class: 'emoji', 'aria-label': x.name, tip: `:${x.name}:`, onclick: () => pick(x.char) }, x.char)
   return h(
     'div',
@@ -2893,9 +2901,39 @@ document.addEventListener('pointerdown', () => tooltip.classList.remove('on'))
 
 // ---------- keyboard, focus, clicks ----------
 
+/**
+ * The panel's text size: a bit bigger than Orca's sidebar text by default (115%), and Cmd/Ctrl +
+ * "+", "-" and "0" change it (kept in this browser's storage).
+ */
+const ZOOM_KEY = 'whatsapp.zoom'
+const ZOOM_DEFAULT = 1.15
+const ZOOMS = [0.9, 1, 1.1, 1.15, 1.25, 1.35, 1.5]
+let zoom = ZOOM_DEFAULT
+try {
+  const kept = Number(localStorage.getItem(ZOOM_KEY))
+  if (ZOOMS.includes(kept)) zoom = kept
+} catch {}
+// Text sizes only (style.css multiplies them by --text): the layout's pixels and the scroll
+// positions stay as they are (a CSS zoom of the whole page would change their units).
+const applyZoom = () => document.documentElement.style.setProperty('--text', String(zoom))
+applyZoom()
+function setZoom(next) {
+  zoom = next
+  applyZoom()
+  try {
+    localStorage.setItem(ZOOM_KEY, String(zoom))
+  } catch {}
+}
+
 document.addEventListener('keydown', (e) => {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+  if (mod && !e.altKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
+    e.preventDefault()
+    const i = ZOOMS.indexOf(zoom)
+    setZoom(e.key === '0' ? ZOOM_DEFAULT : e.key === '-' ? ZOOMS[Math.max(0, i - 1)] : ZOOMS[Math.min(ZOOMS.length - 1, i + 1)])
+    return
+  }
   if (mod && !e.altKey && !e.shiftKey && (e.key === 'f' || e.key === 'F' || e.code === 'KeyF') && S.accounts?.length) {
     e.preventDefault()
     openSearch()
@@ -2908,6 +2946,11 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') hits[i + 1]?.focus()
     else (hits[i - 1] ?? root.querySelector('[data-k="search-q"]'))?.focus()
     return
+  }
+  // While recording: Enter sends the voice message (the text box is hidden then).
+  if (e.key === 'Enter' && !e.shiftKey && S.rec?.recId && !S.rec.sending && !S.confirm && !S.forward && !S.lightbox && !e.target.closest?.('input, textarea, button, [contenteditable="true"]')) {
+    e.preventDefault()
+    return void stopVoice(true)
   }
   if (e.key === 'Escape') {
     if (S.rec && !S.rec.sending) return void stopVoice(false)

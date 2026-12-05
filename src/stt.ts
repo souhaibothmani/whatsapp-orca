@@ -1,8 +1,8 @@
 // Voice message transcription on this computer. The runtime (ONNX Runtime WebAssembly, 14 MB) and
-// the Whisper model (about 250 MB) download on the first use, to the plugin's data folder; the
+// the Whisper model (large-v3-turbo, 8-bit, about 1.1 GB) download on the first use, to the plugin's data folder; the
 // runtime files are checked against fixed hashes, the model is fixed to one revision.
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -13,10 +13,25 @@ const RUNTIME: Record<string, string> = {
   'ort-wasm-simd-threaded.mjs': 'c57ca56328877353a575e51bbca6f18450027d6c9bf2307a2cb2c41363b4de9f',
   'ort-wasm-simd-threaded.wasm': '06ba057753da3847e4c24f02d91ab133455b0817c69a44993a9a53a2146df9e3'
 }
-const MODEL = 'onnx-community/whisper-small'
-const REVISION = '36050c46d777d46dc4b5f43f6d90574fc38f8732'
+// large-v3-turbo: far better than "small" on Italian and other non-English speech, and its 4-layer
+// decoder keeps it quick.
+const MODEL = 'onnx-community/whisper-large-v3-turbo'
+const REVISION = '360ebcde2559d60bb474678be3c1de9ef347d01a'
+/** The model this plugin used before: its files are deleted once, to free the disk. */
+const OLD_MODEL = 'onnx-community/whisper-small'
+/** 8-bit: on WebAssembly much quicker than 4-bit (about 12 s against 20 s for the encoder here). */
+const DTYPE = { encoder_model: 'q8', decoder_model_merged: 'q8' } as const
+/** The encoder is most of the time and uses every thread it gets; some stay for the rest of the Mac. */
+const THREADS = 6
 /** The model leaves memory after this long without a voice message. */
 const IDLE_MS = 5 * 60_000
+
+/** Model files a stopped download left half-written (Transformers.js writes `<name>.tmp.<pid>.<n>`). */
+async function dropPartial(dir: string): Promise<void> {
+  for (const e of await readdir(dir, { withFileTypes: true, recursive: true })) {
+    if (e.isFile() && /\.tmp\.\d+\.\w+$/.test(e.name)) await rm(join(e.parentPath ?? (e as { path?: string }).path ?? dir, e.name), { force: true })
+  }
+}
 
 export type Progress = (stage: 'download' | 'load' | 'transcribe', percent: number | null) => void
 
@@ -41,6 +56,8 @@ export class Transcriber {
     this.runtime ??= (async () => {
       const dir = join(this.root, 'runtime', ORT_VERSION)
       await mkdir(dir, { recursive: true, mode: 0o700 })
+      await rm(join(this.root, 'models', ...OLD_MODEL.split('/')), { recursive: true, force: true }).catch(() => undefined)
+      await dropPartial(join(this.root, 'models')).catch(() => undefined)
       for (const [name, sha] of Object.entries(RUNTIME)) {
         const path = join(dir, name)
         const have = await readFile(path).catch(() => null)
@@ -67,10 +84,12 @@ export class Transcriber {
         modelsDir: join(this.root, 'models'),
         model: MODEL,
         revision: REVISION,
-        threads: Math.max(1, Math.min(4, availableParallelism() - 1))
+        dtype: DTYPE,
+        threads: Math.max(1, Math.min(THREADS, availableParallelism() - 1))
       }
     })
     w.on('message', (m: { type: string; id?: number; text?: string; message?: string; stage?: 'download' | 'load' | 'transcribe'; percent?: number | null }) => {
+      if (m.type === 'log') return this.log(m.message ?? '')
       if (m.type === 'progress') {
         // One event per stage change, or per new percent at most twice a second.
         const key = `${m.stage}/${m.percent}`
