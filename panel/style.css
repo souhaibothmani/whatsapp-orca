@@ -22,6 +22,31 @@
   box-sizing: border-box;
 }
 
+/* Scroll bars in the panel's colours, never the system's white ones (macOS "always show"). */
+:root {
+  --scroll-thumb: color-mix(in srgb, var(--wa) 55%, var(--bg));
+}
+
+* {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: var(--scroll-thumb) padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 html,
 body {
   height: 100%;
