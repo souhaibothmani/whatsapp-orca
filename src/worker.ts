@@ -751,6 +751,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
+  orca.panels.handle('chat.refetch', async ({ acct, chat }) => {
+    const s = session(acct)
+    if (!isJid(chat)) bad('chat is required')
+    chat = s.store.canon(chat)
+    const done = await s.refetch(chat)
+    if (!done) throw Object.assign(new Error('WhatsApp is not connected, or this chat has no messages yet.'), { code: 'unavailable' })
+    return { done }
+  })
+
   orca.panels.handle('chat.focus', async (input, { panel }) => {
     const s = input && isId(input.acct) ? sessions.get(input.acct) : undefined
     if (s && input && isJid(input.chat)) focus.set(panel.id, { acct: input.acct, chat: s.store.canon(input.chat), at: Date.now() })

@@ -954,6 +954,36 @@ export class Session {
     return true
   }
 
+  /** When each chat last asked the phone again for its recent messages (refetch). */
+  private refetchedAt = new Map<string, number>()
+  /** Chats whose refetch is on its way (a double click asks once). */
+  private refetching = new Set<string>()
+
+  /**
+   * Asks the phone again for the 50 messages before the newest one here: messages lost on this
+   * computer (an update stopped the worker during a save, or they were filed under a LID) come back
+   * through the history event; the ones still here are only merged. Once every 30 s per chat:
+   * 'recent' then, false when not connected or the chat has no messages.
+   */
+  async refetch(chat: string): Promise<'asked' | 'recent' | false> {
+    const sock = this.sock
+    if (!sock || this.status !== 'open') return false
+    if (this.refetching.has(chat) || Date.now() - (this.refetchedAt.get(chat) ?? 0) < 30_000) return 'recent'
+    this.refetching.add(chat)
+    try {
+      const list = await this.store.messages(chat)
+      // A chat merged from a LID holds both addresses. Assumed: the phone files it under the
+      // chat's own id (not verified); the newest message of any address otherwise.
+      const newest = [...list].reverse().find((m) => jidNormalizedUser(m.key.remoteJid ?? '') === chat) ?? list[list.length - 1]
+      if (!newest) return false
+      await sock.fetchMessageHistory(50, newest.key, num(newest.messageTimestamp) * 1000)
+      this.refetchedAt.set(chat, Date.now())
+      return 'asked'
+    } finally {
+      this.refetching.delete(chat)
+    }
+  }
+
   async download(m: WAMessage): Promise<Buffer> {
     const sock = this.ready()
     return downloadMediaMessage(m, 'buffer', {}, { logger: this.logger(), reuploadRequest: (msg) => sock.updateMediaMessage(msg) })

@@ -137,6 +137,7 @@ const ICONS = {
   forward: '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   poll: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>'
 }
 
@@ -952,6 +953,18 @@ async function loadOlder() {
   }
 }
 
+/** Asks the phone again for the chat's recent messages; the missing ones come in as they arrive. */
+async function refetch() {
+  const chat = S.chat
+  if (!chat) return
+  try {
+    const { done } = await request('chat.refetch', { acct: S.nav.acct, chat: chat.id })
+    toast(done === 'recent' ? 'Already asked a moment ago. Try again in 30 seconds.' : 'Asked the phone for the last 50 messages. Missing ones come in a few seconds.')
+  } catch (e) {
+    fail(e)
+  }
+}
+
 /** Marks the open chat read; a busy chat sends it at most once every 3 s. */
 let readTimer = null
 let readAt = 0
@@ -1004,6 +1017,7 @@ function chatScreen() {
       avatar(chat.id, name, 'sm'),
       h('span', { class: 'chat-head-text' }, h('span', { class: 'head-title' }, name), sub ? h('span', { class: 'muted small' }, sub) : null)
     ),
+    iconButton('refresh', 'Get the last 50 messages again from the phone', refetch),
     iconButton('search', `Search messages (${MOD}+F)`, openSearch)
   )
   if (S.group && g) return groupScreen(g, head)
