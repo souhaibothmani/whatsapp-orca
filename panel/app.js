@@ -953,22 +953,49 @@ async function loadOlder() {
   }
 }
 
-/** Asks the phone again for the chat's recent messages; the missing ones come in as they arrive. */
+/** How long the green bar waits for the phone (the worker asks again only after 30 s anyway). */
+const REFETCH_MS = 30_000
+
+/** Ends the wait for the phone: the bar goes, with a note when there is one. */
+function endFetch(chat, text) {
+  if (!chat.fetching) return
+  clearTimeout(chat.fetching.timer)
+  chat.fetching = null
+  if (text && S.chat === chat) toast(text)
+  render()
+}
+
+/**
+ * Asks the phone again for the chat's last 50 messages. A thin green bar shows under the header
+ * until they come (it stops 2 s after the last one) or 30 s pass with nothing.
+ */
 async function refetch() {
   const chat = S.chat
-  if (!chat) return
+  if (!chat || chat.fetching) return
+  chat.fetching = { came: 0, timer: null }
+  render()
   try {
     const { done } = await request('chat.refetch', { acct: S.nav.acct, chat: chat.id })
-    toast(done === 'recent' ? 'Already asked a moment ago. Try again in 30 seconds.' : 'Asked the phone for the last 50 messages. Missing ones come in a few seconds.')
-    if (done !== 'asked') return
-    // Said, not left silent, when the phone sends nothing (nothing was missing, or it did not answer).
-    const ids = new Set(chat.messages.map((m) => m.id))
-    setTimeout(() => {
-      if (S.chat === chat && chat.messages.every((m) => ids.has(m.id))) toast('No missing messages came from the phone.')
-    }, 20_000)
+    if (!chat.fetching) return
+    if (done === 'recent') return endFetch(chat, 'Already asked a moment ago. Try again in 30 seconds.')
+    if (!chat.fetching.came) chat.fetching.timer = setTimeout(() => endFetch(chat, 'No missing messages came from the phone.'), REFETCH_MS)
   } catch (e) {
+    endFetch(chat)
     fail(e)
   }
+}
+
+/**
+ * Messages from the phone's history while the bar shows: only the ones new to the panel when they
+ * came (not ticks or reactions on messages already here). The bar ends 2 s after the last.
+ */
+function fetchedSome(chat, newIds) {
+  const f = chat.fetching
+  if (!f || !newIds.length) return
+  f.came += newIds.length
+  clearTimeout(f.timer)
+  const came = f.came
+  f.timer = setTimeout(() => endFetch(chat, `${came} missing message${came === 1 ? '' : 's'} came back from the phone.`), 2000)
 }
 
 /** Marks the open chat read; a busy chat sends it at most once every 3 s. */
@@ -1023,8 +1050,9 @@ function chatScreen() {
       avatar(chat.id, name, 'sm'),
       h('span', { class: 'chat-head-text' }, h('span', { class: 'head-title' }, name), sub ? h('span', { class: 'muted small' }, sub) : null)
     ),
-    iconButton('refresh', 'Get the last 50 messages again from the phone', refetch),
-    iconButton('search', `Search messages (${MOD}+F)`, openSearch)
+    iconButton('refresh', 'Get the last 50 messages again from the phone', refetch, { disabled: !!chat.fetching }),
+    iconButton('search', `Search messages (${MOD}+F)`, openSearch),
+    chat.fetching ? h('div', { class: 'fetch-bar', role: 'progressbar', 'aria-label': 'Getting messages from the phone' }) : null
   )
   if (S.group && g) return groupScreen(g, head)
   const list = chat.messages
@@ -3083,7 +3111,10 @@ orca.plugin.on('chats.changed', ({ acct }) => {
 function onMessages(acct, chat, messages, fresh) {
   if (acct !== S.nav.acct || S.chat?.id !== chat) return
   const before = S.chat.messages.length
+  // The phone's history comes as changed messages, never as new ones.
+  const had = !fresh && S.chat.fetching ? new Set(S.chat.messages.map((m) => m.id)) : null
   S.chat.messages = merge(S.chat.messages, messages)
+  if (had) fetchedSome(S.chat, [...new Set(messages.map((m) => m.id))].filter((id) => !had.has(id)))
   if (fresh && S.chat.messages.length > before && document.visibilityState === 'visible' && S.nav.screen === 'chat') markRead()
   renderSoon()
 }
