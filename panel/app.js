@@ -960,6 +960,12 @@ async function refetch() {
   try {
     const { done } = await request('chat.refetch', { acct: S.nav.acct, chat: chat.id })
     toast(done === 'recent' ? 'Already asked a moment ago. Try again in 30 seconds.' : 'Asked the phone for the last 50 messages. Missing ones come in a few seconds.')
+    if (done !== 'asked') return
+    // Said, not left silent, when the phone sends nothing (nothing was missing, or it did not answer).
+    const ids = new Set(chat.messages.map((m) => m.id))
+    setTimeout(() => {
+      if (S.chat === chat && chat.messages.every((m) => ids.has(m.id))) toast('No missing messages came from the phone.')
+    }, 20_000)
   } catch (e) {
     fail(e)
   }
