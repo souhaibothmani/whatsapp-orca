@@ -459,6 +459,12 @@ test('refetch: asks the 50 before the newest message (ms), once per 30 s; the lo
   assert.equal(calls.length, 2)
   await s.history({ chats: [], contacts: [], messages: [{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'r2' }, messageTimestamp: nowS() - 100, message: { conversation: 'mine' } }] })
   assert.deepEqual((await s.store.messages(REFILL_PN)).map((m) => m.key.id), ['r1', 'r2', 'r3'])
+  s.refetchedAt.clear()
+  s.store.meta.lidPn['777@lid'] = REFILL_PN
+  calls.length = 0
+  assert.equal(await s.refetch(REFILL_PN), 'asked')
+  assert.deepEqual(calls.map((c) => c[1].remoteJid), [REFILL_PN, '777@lid'], 'asked under the number and its LID')
+  assert.ok(calls.every((c) => c[1].id === 'r3'))
   s.status = 'closed'
   s.refetchedAt.clear()
   assert.equal(await s.refetch(REFILL_PN), false, 'not connected')

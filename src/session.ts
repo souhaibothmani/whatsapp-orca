@@ -8,6 +8,7 @@ import makeWASocket, {
   getContentType,
   jidNormalizedUser,
   normalizeMessageContent,
+  proto,
   updateMessageWithReaction,
   WAMessageStubType
 } from 'baileys'
@@ -329,6 +330,13 @@ export class Session {
       const pair = recipientLid(node?.attrs)
       if (pair) void this.mapLid(pair[0], pair[1]).catch(() => undefined)
     })
+    // The phone can answer a request (older messages) with a result Baileys does not act on: logged.
+    sock.ev.on('messages.upsert', ({ messages }) => {
+      for (const m of messages) {
+        const answer = m.message?.protocolMessage?.peerDataOperationRequestResponseMessage
+        if (answer) this.log(`the phone answered a request: ${(answer.peerDataOperationResult ?? []).map((r) => Object.keys(r ?? {}).join('+') || 'empty').join(', ') || 'no result'}`)
+      }
+    })
     sock.ev.on('messages.upsert', ({ messages, type }) => void this.upsert(messages, type === 'notify').catch((e) => this.log(`message not stored: ${(e as Error).message}`)))
     sock.ev.on('messages.update', (updates) => void this.updates(updates).catch((e) => this.log(`update not stored: ${(e as Error).message}`)))
     sock.ev.on('messages.reaction', (rs) => void this.reactions(rs).catch((e) => this.log(`reaction not stored: ${(e as Error).message}`)))
@@ -590,12 +598,13 @@ export class Session {
     this.hooks.chats()
   }
 
-  private async history(h: { chats: Chat[]; contacts: Contact[]; messages: WAMessage[]; lidPnMappings?: { lid: string; pn: string }[] }): Promise<void> {
+  private async history(h: { chats: Chat[]; contacts: Contact[]; messages: WAMessage[]; lidPnMappings?: { lid: string; pn: string }[]; syncType?: number | null }): Promise<void> {
     if (this.syncing) this.syncEndLater()
     for (const m of h.lidPnMappings ?? []) await this.store.mapLid(m.lid, m.pn)
     this.contacts(h.contacts)
     for (const c of h.chats) this.applyChat(c, true)
     const byChat = new Map<string, WAMessage[]>()
+    let fresh = 0
     for (const m of h.messages) {
       if (!m.key?.id || !m.key.remoteJid || !isShown(m)) continue
       const chat = this.chatOf(m.key)
@@ -613,8 +622,11 @@ export class Session {
       const chat = this.store.canon(filed)
       await this.noteLast(chat)
       this.gapClosed(chat, list)
+      fresh += added.length
       if (added.length) this.hooks.messages(chat, added.map((m) => this.msg(chat, m)), false)
     }
+    // Answers to "Load older" and "Get the last 50 again": whether the phone sent anything.
+    if (h.syncType === proto.HistorySync.HistorySyncType.ON_DEMAND) this.log(`messages from the phone on request: ${h.messages.length}, ${fresh} new here`)
     this.store.touch()
     this.hooks.chats()
   }
@@ -972,11 +984,31 @@ export class Session {
     this.refetching.add(chat)
     try {
       const list = await this.store.messages(chat)
-      // A chat merged from a LID holds both addresses. Assumed: the phone files it under the
-      // chat's own id (not verified); the newest message of any address otherwise.
-      const newest = [...list].reverse().find((m) => jidNormalizedUser(m.key.remoteJid ?? '') === chat) ?? list[list.length - 1]
+      const newest = list[list.length - 1]
       if (!newest) return false
-      await sock.fetchMessageHistory(50, newest.key, num(newest.messageTimestamp) * 1000)
+      // The phone may file a chat under the contact's LID (WhatsApp is moving chats to LIDs) and
+      // answers nothing for an address it does not use: asked under the number and every LID.
+      const jids = new Set([chat])
+      if (chat.endsWith('@s.whatsapp.net')) {
+        for (const [lid, pn] of Object.entries(this.store.meta.lidPn)) if (pn === chat) jids.add(lid)
+        const repo = sock.signalRepository as { lidMapping?: { getLIDForPN(pn: string): Promise<string | null> } } | undefined
+        const lid = await repo?.lidMapping?.getLIDForPN(chat).catch(() => null)
+        if (lid) jids.add(jidNormalizedUser(lid))
+      }
+      let sent = 0
+      let error: unknown = null
+      for (const jid of jids) {
+        try {
+          await sock.fetchMessageHistory(50, { ...newest.key, remoteJid: jid }, num(newest.messageTimestamp) * 1000)
+          sent++
+        } catch (e) {
+          error = e
+          this.log(`asking the phone again failed (${jid.endsWith('@lid') ? 'LID' : 'number'}): ${(e as Error).message}`)
+        }
+      }
+      // One request that went out is enough: the phone answers that one.
+      if (!sent) throw error
+      this.log(`asked the phone again for a chat's last 50 messages (${sent} of ${jids.size} address${jids.size === 1 ? '' : 'es'})`)
       this.refetchedAt.set(chat, Date.now())
       return 'asked'
     } finally {
