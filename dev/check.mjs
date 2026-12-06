@@ -183,6 +183,24 @@ await copyFrom('.msg:has-text("Fixed, redeploying now.")')
 await page.waitForSelector('.toast >> text="Copy failed: No clipboard here."')
 await page.evaluate(() => (window.orca.plugin.request = window.__request))
 
+// Get the last 50 again: a thin green bar while the phone answers, a note when messages came.
+await page.click('[aria-label="Get the last 50 messages again from the phone"]')
+await page.waitForSelector('.head .fetch-bar')
+// A tick on a message already here, while waiting, is not a message back from the phone.
+await page.evaluate(() => {
+  const m = window.__lastShown?.()
+  if (m) window.__emit('messages.changed', { acct: 'a1', chat: '120363000000000001@g.us', messages: [{ ...m, status: 'read' }] })
+})
+// Nor is a live message, nor its later tick.
+await page.evaluate(() => window.__incoming('Live while waiting'))
+await page.waitForSelector('.msg:has-text("Live while waiting")')
+await page.evaluate(() => window.__emit('messages.changed', { acct: 'a1', chat: '120363000000000001@g.us', messages: [{ ...window.__lastShown(), status: 'read' }] }))
+if (!(await page.isDisabled('[aria-label="Get the last 50 messages again from the phone"]'))) fail('refetch button not disabled while waiting')
+await snap('4d-refetch-bar')
+await page.waitForSelector('.msg:has-text("A message that came back from the phone")')
+await page.waitForSelector('.toast >> text="1 missing message came back from the phone."')
+if (await page.isVisible('.fetch-bar')) fail('fetch bar still shown after the messages came')
+
 // Emoji picker: the most used head it, under "Frequently used" (🙏 from the first-run analysis).
 await page.click('[aria-label="Emoji"]')
 await page.waitForSelector('.emoji-section >> text=Frequently used')

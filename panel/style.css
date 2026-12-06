@@ -146,6 +146,44 @@ svg {
   position: relative;
 }
 
+/* Waiting for the phone: a thin green bar sliding along the header's bottom edge. */
+.fetch-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.fetch-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -30%;
+  width: 30%;
+  border-radius: 2px;
+  background: var(--wa);
+  animation: fetch-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes fetch-slide {
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fetch-bar::after {
+    left: 0;
+    width: 100%;
+    opacity: 0.6;
+    animation: none;
+  }
+}
+
 .head-title {
   font-weight: 600;
   overflow: hidden;

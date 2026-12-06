@@ -84,6 +84,7 @@ window.__scan = () => {
   emit('link.update', { linkId, status: 'linked', accountId: 'a1' })
   emit('accounts.changed', { accounts })
 }
+window.__lastShown = () => history[GROUP].at(-1)
 window.__incoming = (text) => {
   const m = msg(`in${seq++}`, ROBIN, 0, text)
   history[GROUP].push(m)
@@ -129,6 +130,16 @@ const handlers = {
   // As the worker: the photo goes with its file, the voice message is "too large", the rest is text.
   'message.copy': ({ id }) => (id === 'g4' ? { files: 1, textOnly: false, reason: null } : id === 'g5' ? { files: 0, textOnly: true, reason: 'the file is over 100 MB' } : { files: 0, textOnly: false, reason: null }),
   'chat.read': () => ({ ok: true }),
+  // The phone sends one message the panel did not have, a moment later (as a history answer).
+  'chat.refetch': ({ chat }) => {
+    setTimeout(() => {
+      const m = msg(`back${seq++}`, ROBIN, 0, 'A message that came back from the phone')
+      m.t -= 60
+      ;(history[chat] ??= []).push(m)
+      emit('messages.changed', { acct: 'a1', chat, messages: [m] })
+    }, 1500)
+    return { done: 'asked' }
+  },
   'chat.focus': () => ({ ok: true }),
   'chat.start': ({ phone }) => ({ chat: `${phone.replace(/\D/g, '')}@s.whatsapp.net` }),
   'media.get': ({ id }) => {
