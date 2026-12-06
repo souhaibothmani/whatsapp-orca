@@ -440,6 +440,54 @@ test('refill: the gap and a newer message in one batch', async () => {
   assert.equal(calls.length, 1)
   await s.store.destroy()
 })
+test('refetch: asks the 50 before the newest message (ms), once per 30 s; the lost ones come back', async () => {
+  const { s, calls } = await refillSession(7)
+  assert.equal(await s.refetch(REFILL_PN), false, 'no messages: nothing to ask from')
+  await s.upsert([
+    { key: { remoteJid: REFILL_PN, fromMe: false, id: 'r1' }, messageTimestamp: nowS() - 300, message: { conversation: 'a' } },
+    { key: { remoteJid: REFILL_PN, fromMe: false, id: 'r3' }, messageTimestamp: nowS() - 10, message: { conversation: 'c' } }], true)
+  assert.equal(await s.refetch(REFILL_PN), 'asked')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], 50)
+  assert.equal(calls[0][1].id, 'r3')
+  assert.ok(calls[0][2] > 1e12, 'timestamp in milliseconds')
+  assert.equal(await s.refetch(REFILL_PN), 'recent')
+  assert.equal(calls.length, 1, 'once per 30 s')
+  s.refetchedAt.clear()
+  const both = await Promise.all([s.refetch(REFILL_PN), s.refetch(REFILL_PN)])
+  assert.deepEqual(both.sort(), ['asked', 'recent'], 'a double click asks once')
+  assert.equal(calls.length, 2)
+  await s.history({ chats: [], contacts: [], messages: [{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'r2' }, messageTimestamp: nowS() - 100, message: { conversation: 'mine' } }] })
+  assert.deepEqual((await s.store.messages(REFILL_PN)).map((m) => m.key.id), ['r1', 'r2', 'r3'])
+  s.status = 'closed'
+  s.refetchedAt.clear()
+  assert.equal(await s.refetch(REFILL_PN), false, 'not connected')
+  await s.store.destroy()
+})
+test('refetch: the history copy of a stored message keeps its reactions, edit and delete', async () => {
+  const { proto } = await import('baileys')
+  const { s } = await refillSession(8)
+  const copy = (o) => proto.WebMessageInfo.decode(proto.WebMessageInfo.encode(o).finish())
+  const key = (id) => ({ remoteJid: REFILL_PN, fromMe: false, id })
+  const t = nowS() - 50
+  await s.upsert([
+    { key: key('e1'), messageTimestamp: t, message: { conversation: 'first' } },
+    { key: key('e2'), messageTimestamp: t + 1, message: { conversation: 'second' } },
+    { key: key('e3'), messageTimestamp: t + 2, message: { conversation: 'third' } }], true)
+  await s.store.update(REFILL_PN, 'e1', (m) => ({ ...m, reactions: [{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'x' }, text: '🔥' }] }))
+  await s.store.update(REFILL_PN, 'e2', (m) => ({ ...m, message: { conversation: 'second, edited' }, edited: true }))
+  await s.store.update(REFILL_PN, 'e3', (m) => ({ ...m, messageStubType: WAMessageStubType.REVOKE, message: null }))
+  const back = [1, 2, 3].map((i) => copy({ key: key(`e${i}`), messageTimestamp: t + i - 1, message: { conversation: ['first', 'second', 'third'][i - 1] } }))
+  assert.deepEqual(back[0].reactions, [], 'protobuf gives empty lists')
+  await s.history({ chats: [], contacts: [], messages: back })
+  const [e1, e2, e3] = await s.store.messages(REFILL_PN)
+  assert.equal(e1.reactions[0].text, '🔥')
+  assert.equal(e2.message.conversation, 'second, edited')
+  assert.equal(e2.edited, true)
+  assert.equal(e3.messageStubType, WAMessageStubType.REVOKE)
+  assert.equal(e3.message, null)
+  await s.store.destroy()
+})
 test('refill: a gap with nothing after it waits', async () => {
   const { s, calls } = await refillSession(3)
   await s.upsert([{ key: { remoteJid: REFILL_PN, fromMe: true, id: 'gap' }, messageTimestamp: nowS() - 100, messageStubType: WAMessageStubType.CIPHERTEXT }], true)

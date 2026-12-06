@@ -151,6 +151,7 @@ declare module 'orca' {
      */
     'message.copy': { input: { acct: string; chat: string; id: string }; output: { files: number; textOnly: boolean; reason: string | null } }
     'chat.read': { input: { acct: string; chat: string }; output: { ok: true } }
+    'chat.refetch': { input: { acct: string; chat: string }; output: { done: 'asked' | 'recent' } }
     'chat.focus': { input: { acct: string; chat: string } | null; output: { ok: true } }
     'chat.start': { input: { acct: string; phone: string }; output: { chat: string } }
     'media.get': {

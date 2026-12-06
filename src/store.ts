@@ -219,8 +219,24 @@ export class Store {
       const at = byId.get(m.key.id)
       if (at !== undefined) {
         // Keep what the stored copy learned (reactions, status, edits) when the new copy lacks it.
-        const old = f.list[at]
-        f.list[at] = { ...old, ...m, reactions: m.reactions ?? old.reactions, status: Math.max(m.status ?? 0, old.status ?? 0) || m.status }
+        const old = f.list[at] as WAMessage & { edited?: boolean }
+        // A copy from the phone's history has these as empty lists (protobuf), not missing.
+        const kept = <T>(a: T[] | null | undefined, b: T[] | null | undefined) => (a?.length ? a : b)
+        const next = {
+          ...old,
+          ...m,
+          reactions: kept(m.reactions, old.reactions),
+          pollUpdates: kept(m.pollUpdates, old.pollUpdates),
+          userReceipt: kept(m.userReceipt, old.userReceipt),
+          status: Math.max(m.status ?? 0, old.status ?? 0) || m.status
+        }
+        // An edit or a delete learned here is newer than the history's copy of the original.
+        if (old.edited && !m.messageStubType && !m.message?.editedMessage) next.message = old.message
+        if (old.messageStubType && !m.messageStubType) {
+          next.messageStubType = old.messageStubType
+          next.message = old.message
+        }
+        f.list[at] = next
       } else {
         byId.set(m.key.id, f.list.length)
         f.list.push(m)
