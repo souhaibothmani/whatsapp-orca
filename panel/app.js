@@ -1753,8 +1753,6 @@ function lightbox() {
 
 // ---------- message actions ----------
 
-ICONS.clipboard = '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'
-
 /** The whole message on the computer's clipboard (who, chat, when, text, and its file on a Mac): the worker copies it. */
 async function copyMessage(m) {
   try {
@@ -1777,10 +1775,7 @@ function actions(m) {
     iconButton('smile', 'More reactions', () => ((S.emojiFor = m.id), (S.emojiQuery = ''), render(), root.querySelector('[data-k="emoji-q"]')?.focus())),
     readOnly ? null : iconButton('reply', 'Reply', () => startReply(m)),
     FORWARDABLE.has(m.kind) && !m.viewOnce ? iconButton('forward', 'Forward', () => openForward(m)) : null,
-    m.text || m.transcript
-      ? iconButton('copy', 'Copy text', (e) => flash(e.currentTarget, copyText(m.text || m.transcript) ? 'Copied' : 'Copy failed'))
-      : null,
-    iconButton('clipboard', 'Copy message', () => void copyMessage(m)),
+    iconButton('copy', 'Copy message', () => void copyMessage(m)),
     canEdit ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     m.fromMe ? iconButton('trash', 'Delete for everyone', () => ((S.confirm = { text: 'Delete this message for everyone?', label: 'Delete', action: () => request('message.delete', { acct: S.nav.acct, chat: chat.id, id: m.id }) }), render())) : null,
     m.media ? iconButton('download', 'Save file', () => saveFile(m)) : null,
@@ -1923,32 +1918,6 @@ function emojiPicker(pick) {
       list.length ? null : h('span', { class: 'muted' }, 'No emoji.')
     )
   )
-}
-
-function copyText(text) {
-  const keep = document.activeElement
-  const field = h('textarea', { readonly: true, 'aria-hidden': 'true' })
-  field.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
-  field.value = text
-  document.body.append(field)
-  field.select()
-  let done = false
-  try {
-    done = document.execCommand('copy')
-  } catch {}
-  field.remove()
-  keep?.focus?.({ preventScroll: true })
-  if (!done) void navigator.clipboard?.writeText(text).catch(() => undefined)
-  return done
-}
-
-function flash(anchor, text) {
-  const r = anchor.getBoundingClientRect()
-  const el = h('div', { class: 'flash', role: 'status' }, text)
-  el.style.left = `${Math.max(8, r.left + r.width / 2 - 30)}px`
-  el.style.top = `${Math.max(8, r.top - 30)}px`
-  document.body.append(el)
-  setTimeout(() => el.remove(), 1200)
 }
 
 // ---------- forward ----------

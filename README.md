@@ -42,7 +42,7 @@ here. The phone stays the main device.
      (photo, video, voice, document, sticker; up to 100 MB) on the clipboard; elsewhere the text only.
      With a file, the clipboard holds files as Finder does (the text, when the message has some of
      its own, as a .txt beside the file): pasted in Orca (terminal or chat), Finder or a chat, they
-     come as files; a plain text field gets the file names. **Copy text** copies the text alone.
+     come as files; a plain text field gets the file names.
    - **Voice messages out** (macOS): with the box empty the microphone shows where Send is, as in
      WhatsApp. Click it to record: a red dot, the time and the live level show; the bin (or Esc)
      throws the recording away, the arrow (or Enter) sends it as a real voice message (Ogg Opus with its sound

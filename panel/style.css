@@ -1787,16 +1787,6 @@ svg {
   opacity: 1;
 }
 
-.flash {
-  position: fixed;
-  z-index: 100;
-  background: var(--fg);
-  color: var(--bg);
-  font-size: calc(11.5px * var(--text, 1.15));
-  padding: 3px 8px;
-  border-radius: 6px;
-}
-
 /* ---------- forward ---------- */
 
 .forward {
