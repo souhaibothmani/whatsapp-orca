@@ -87,7 +87,8 @@ then the text. Media without text show a label: 📷 Photo, 🎥 Video,
 🎤 Voice message, 📄 Document: name, 📍 Location, 👤 Contact, Sticker; a caption follows the label.
 With more than one account linked, the account's name follows on the second line.
 
-On a Mac, install [alerter](https://github.com/vjeantet/alerter) once:
+On a Mac, install [alerter](https://github.com/vjeantet/alerter) once (version 26 or later:
+`brew upgrade alerter` if you have an old one):
 
 ```sh
 brew install vjeantet/tap/alerter
@@ -160,8 +161,9 @@ orca plugin update souhaibothmani.whatsapp-orca
 Do **not** use Remove to update: it deletes the plugin's storage and secrets (the account list and
 keys), so every account must be linked again.
 
-To receive notifications on a Mac, install `alerter` once, then allow it when macOS asks (see
-**Notifications**):
+For notifications that open the chat on a click, on a Mac, install `alerter` once (version 26 or
+later: `brew upgrade alerter` if you have an old one), then allow it when macOS asks. Without it,
+Orca shows its own notification, with its logo (see **Notifications**):
 
 ```sh
 brew install vjeantet/tap/alerter

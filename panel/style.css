@@ -2049,7 +2049,7 @@ body.dragging .drop-zone {
 
 /* The alerter command on the link screen. */
 .link-start code {
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-family: ui-monospace, monospace;
+  font-size: calc(12px * var(--text, 1.15));
   user-select: all;
 }

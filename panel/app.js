@@ -505,10 +505,12 @@ function linkScreen() {
       h(
         'p',
         { class: 'muted small' },
-        h('b', {}, 'To receive notifications'),
+        h('b', {}, 'For notifications that open the chat'),
         ' on a Mac, run once in a terminal: ',
         h('code', {}, 'brew install vjeantet/tap/alerter'),
-        '. Allow alerter when macOS asks. Without it, Orca shows its own notification, and a click does not open the chat.'
+        ' (',
+        h('code', {}, 'brew upgrade alerter'),
+        ' if you have an old one). Allow alerter when macOS asks. Without it, Orca shows its own notification, with its logo, and a click does not open the chat.'
       ),
       h('p', { class: 'muted small' }, 'This uses WhatsApp Web’s own protocol through an unofficial library. WhatsApp does not allow third-party clients and can, rarely, block a number that uses one.')
     )
