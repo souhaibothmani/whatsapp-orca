@@ -160,6 +160,13 @@ orca plugin update souhaibothmani.whatsapp-orca
 Do **not** use Remove to update: it deletes the plugin's storage and secrets (the account list and
 keys), so every account must be linked again.
 
+To receive notifications on a Mac, install `alerter` once, then allow it when macOS asks (see
+**Notifications**):
+
+```sh
+brew install vjeantet/tap/alerter
+```
+
 ## How it works
 
 - `src/worker.ts`: the plugin's worker, the only part that talks to WhatsApp. It answers the

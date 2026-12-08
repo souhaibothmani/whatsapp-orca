@@ -502,6 +502,14 @@ function linkScreen() {
         h('input', { class: 'field', key: 'link-phone', keep: true, inputmode: 'tel', placeholder: 'Phone number with country code', 'aria-label': 'Phone number with country code' }),
         h('button', { class: 'secondary', type: 'submit' }, 'Link with code')
       ),
+      h(
+        'p',
+        { class: 'muted small' },
+        h('b', {}, 'To receive notifications'),
+        ' on a Mac, run once in a terminal: ',
+        h('code', {}, 'brew install vjeantet/tap/alerter'),
+        '. Allow alerter when macOS asks. Without it, Orca shows its own notification, and a click does not open the chat.'
+      ),
       h('p', { class: 'muted small' }, 'This uses WhatsApp Web’s own protocol through an unofficial library. WhatsApp does not allow third-party clients and can, rarely, block a number that uses one.')
     )
   } else {

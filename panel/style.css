@@ -2046,3 +2046,10 @@ body.dragging .drop-zone {
   width: 28px;
   height: 28px;
 }
+
+/* The alerter command on the link screen. */
+.link-start code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  user-select: all;
+}
