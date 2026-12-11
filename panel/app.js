@@ -2529,7 +2529,7 @@ function queueSend(to, m) {
     .then(() => deliver(to, m))
     .finally(() => inFlight.delete(m.id))
   outbox.set(key, run)
-  void run.finally(() => outbox.get(key) === run && outbox.delete(key))
+  void run.finally(() => outbox.get(key) === run && outbox.delete(key)).catch(() => undefined)
 }
 
 async function deliver(to, m) {
