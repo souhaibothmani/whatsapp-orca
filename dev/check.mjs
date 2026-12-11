@@ -257,6 +257,42 @@ await page.waitForSelector('.msg:has-text("Will fail") .ticks.sent')
 const again = (await calls('message.send')).slice(-2).map((c) => c.id)
 if (again[0] !== again[1]) fail('send again used a new id: ' + again)
 
+// A text that fails after the chat is left: a toast, and it is still there (not sent) on return.
+await page.evaluate(() => ((window.__sendSlow = 400), (window.__sendFail = true)))
+await page.click(compose)
+await page.keyboard.type('Gone while away')
+await page.keyboard.press('Enter')
+await page.click('[aria-label="Back"]')
+await page.waitForSelector('.toast >> text=/Not sent to Acme team/')
+await page.click('.chat-item >> text=Acme team')
+await page.waitForTimeout(400)
+if (!(await page.isVisible('.msg:has-text("Gone while away") .ticks.error'))) fail('failed text lost after leaving the chat')
+// Failed in the chat, then out and back: the bubble stays, with "Send again".
+await page.evaluate(() => ((window.__sendSlow = 0), (window.__sendFail = true)))
+await page.click(compose)
+await page.keyboard.type('Failed here')
+await page.keyboard.press('Enter')
+await page.waitForSelector('.msg:has-text("Failed here") .ticks.error')
+await page.click('[aria-label="Back"]')
+await page.click('.chat-item >> text=Acme team')
+await page.waitForTimeout(400)
+if (!(await page.isVisible('.msg:has-text("Failed here") .ticks.error'))) fail('failed text lost after out and back')
+// Sent while away: it shows on return (not hidden by the cache's copy).
+await page.evaluate(() => (window.__sendSlow = 600))
+await page.click(compose)
+await page.keyboard.type('Sent while away')
+await page.keyboard.press('Enter')
+await page.click('[aria-label="Back"]')
+await page.click('.chat-item >> text=Acme team')
+await page.waitForSelector('.msg:has-text("Sent while away") .ticks.sent', { timeout: 5000 })
+await page.evaluate(() => (window.__sendSlow = 0))
+for (const t of ['Gone while away', 'Failed here']) {
+  await page.hover(`.msg >> text=${t}`)
+  await page.click(`.msg:has-text("${t}") [aria-label="Remove (not sent)"]`)
+}
+if (await page.isVisible('.msg >> text=Failed here')) fail('remove did not take the failed text away')
+await page.click(compose)
+
 // Edit: ArrowUp in the empty box edits my last message.
 await page.keyboard.press('ArrowUp')
 if (!(await page.isVisible('text=Edit message'))) fail('ArrowUp did not start an edit')
@@ -264,7 +300,7 @@ await page.keyboard.press('End')
 await page.keyboard.type('!')
 await page.keyboard.press('Enter')
 await page.waitForTimeout(150)
-if ((await calls('message.edit')).at(-1)?.text !== 'Will fail!') fail('edit: ' + JSON.stringify(await calls('message.edit')))
+if ((await calls('message.edit')).at(-1)?.text !== 'Sent while away!') fail('edit: ' + JSON.stringify(await calls('message.edit')))
 
 // A picture in the box is a small square that opens big; another file is a card.
 await page.evaluate(async () => {

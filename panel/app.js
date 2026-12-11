@@ -887,7 +887,13 @@ async function loadMessages() {
     }
     // The first answer replaces what the cache showed (deletes, edits, a cleared chat); messages that
     // came after the open (events, sends) stay.
-    const shown = chat.synced ? chat.messages : chat.messages.filter((m) => !chat.cachedIds?.has(m.id))
+    // Texts not on WhatsApp yet stay: the worker does not know them. One that no send carries any more
+    // (the panel closed while it went) is "not sent"; the worker's copy replaces it if it went after all.
+    const shown = chat.synced
+      ? chat.messages
+      : chat.messages
+          .filter((m) => m.local || !chat.cachedIds?.has(m.id))
+          .map((m) => (m.local && m.status === 'pending' && !inFlight.has(m.id) ? { ...m, status: 'error', why: 'Orca closed before it went' } : m))
     chat.messages = merge(shown, r.messages)
     chat.more = r.more
     chat.loaded = true
@@ -2430,6 +2436,8 @@ async function send() {
   const to = { acct: S.nav.acct, chat: chat.id }
   render()
   try {
+    // After the texts still on their way to this chat, so the order holds.
+    await outbox.get(`${to.acct}/${to.chat}`)?.catch(() => undefined)
     if (files.length) {
       for (let i = 0; i < files.length; i++) {
         const sent = await upload(files[i], i === 0 ? text : '', i === 0 ? replyTo : undefined, to)
@@ -2464,6 +2472,8 @@ function newMsgId() {
 
 /** Sends one after the other per chat, so the messages arrive in the order they were typed. */
 const outbox = new Map()
+/** The ids of the texts the outbox still carries. */
+const inFlight = new Set()
 
 /** A text shows in the chat at once (a clock as its status); the worker sends it after, and its copy replaces this one. */
 function sendText(box, chat, text, mentions) {
@@ -2513,7 +2523,11 @@ function sendText(box, chat, text, mentions) {
 
 function queueSend(to, m) {
   const key = `${to.acct}/${to.chat.id}`
-  const run = (outbox.get(key) ?? Promise.resolve()).then(() => deliver(to, m))
+  inFlight.add(m.id)
+  const run = (outbox.get(key) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => deliver(to, m))
+    .finally(() => inFlight.delete(m.id))
   outbox.set(key, run)
   void run.finally(() => outbox.get(key) === run && outbox.delete(key))
 }
@@ -2527,15 +2541,17 @@ async function deliver(to, m) {
   try {
     const sent = await request('message.send', { acct, chat: id, id: m.id, text: m.text, ...(m.quoted ? { replyTo: m.quoted.id } : {}), ...(m.mentions.length ? { mentions: m.mentions } : {}) }, LONG)
     chat = here()
+    // A copy the cache showed is no longer one to drop when the chat's first answer comes.
+    chat.cachedIds?.delete(m.id)
     // The worker's copy (same id) replaces the local one, unless its event came first.
-    if (chat.messages.some((x) => x.id === m.id && x.local)) chat.messages = merge(chat.messages, [sent])
+    if (!chat.messages.some((x) => x.id === m.id && !x.local)) chat.messages = merge(chat.messages, [sent])
   } catch (e) {
     chat = here()
     const shown = chat.messages.find((x) => x.id === m.id)
     // Its event can come before the answer fails (a time-out): then WhatsApp has it.
     if (shown && !shown.local) return
     chat.messages = merge(chat.messages, [{ ...(shown ?? m), status: 'error', why: e.message }])
-    if (S.chat !== chat) toast(`Not sent to ${chatRow(id)?.name ?? 'a chat'}: ${e.message}`)
+    if (S.chat !== chat || S.nav.screen !== 'chat' || document.visibilityState !== 'visible') toast(`Not sent to ${chatRow(id)?.name ?? 'a chat'}: ${e.message}`)
   }
   keepChat(chat)
   renderSoon()
@@ -3225,6 +3241,8 @@ function onMessages(acct, chat, messages, fresh) {
   // The phone's history comes as changed messages, never as new ones.
   const had = !fresh && S.chat.fetching ? new Set(S.chat.messages.map((m) => m.id)) : null
   S.chat.messages = merge(S.chat.messages, messages)
+  // Come after the open: the chat's first answer keeps them.
+  for (const m of messages) S.chat.cachedIds?.delete(m.id)
   if (had) fetchedSome(S.chat, [...new Set(messages.map((m) => m.id))].filter((id) => !had.has(id)))
   if (fresh && S.chat.messages.length > before && document.visibilityState === 'visible' && S.nav.screen === 'chat') markRead()
   renderSoon()
