@@ -1152,7 +1152,7 @@ function ticks(m) {
   if (!m.fromMe || !m.status) return null
   const map = { pending: ['clock', 'Sending'], sent: ['check', 'Sent'], delivered: ['checks', 'Delivered'], read: ['checks', 'Read'], error: ['alert', 'Not sent'] }
   const [name, label] = map[m.status] ?? map.sent
-  return h('span', { class: `ticks ${m.status}`, 'aria-label': label, tip: label }, icon(name))
+  return h('span', { class: `ticks ${m.status}`, 'aria-label': label, tip: m.why ? `${label}: ${m.why}` : label }, icon(name))
 }
 
 function message(m, first, auto) {
@@ -1809,6 +1809,11 @@ async function copyMessage(m) {
 
 function actions(m) {
   if (m.kind === 'deleted') return null
+  // Not on WhatsApp yet: nothing to react to, edit or delete there.
+  if (m.local)
+    return m.status === 'error'
+      ? h('div', { class: 'actions', onclick: (e) => e.stopPropagation() }, iconButton('send', 'Send again', () => retrySend(m)), iconButton('trash', 'Remove (not sent)', () => dropLocal(m)))
+      : null
   const chat = S.chat
   const canEdit = m.fromMe && m.kind === 'text' && Date.now() / 1000 - m.t < EDIT_WINDOW
   const readOnly = chatRow(chat.id)?.readOnly
@@ -2179,7 +2184,7 @@ function composerKey(e) {
     void send()
   }
   if (e.key === 'ArrowUp' && !e.target.value && !S.editing) {
-    const last = [...(S.chat?.messages ?? [])].reverse().find((m) => m.fromMe && m.kind === 'text')
+    const last = [...(S.chat?.messages ?? [])].reverse().find((m) => m.fromMe && m.kind === 'text' && !m.local)
     if (last && Date.now() / 1000 - last.t < EDIT_WINDOW) {
       e.preventDefault()
       startEdit(last)
@@ -2417,6 +2422,7 @@ async function send() {
     return
   }
   if (!text.trim() && !S.attach.length) return
+  if (!S.attach.length) return sendText(box, chat, text, mentions)
   S.sending = true
   S.error = null
   const files = S.attach
@@ -2432,10 +2438,6 @@ async function send() {
         S.attach = S.attach.filter((x) => x !== files[i])
         render()
       }
-    } else {
-      const sent = await request('message.send', { acct: S.nav.acct, chat: chat.id, text, ...(replyTo ? { replyTo } : {}), ...(mentions.length ? { mentions } : {}) }, LONG)
-      useEmoji(countEmoji(text))
-      chat.messages = merge(chat.messages, [sent])
     }
     box.value = ''
     S.typed = false
@@ -2452,6 +2454,105 @@ async function send() {
     render()
     box.focus({ preventScroll: true })
   }
+}
+
+/** A message id as WhatsApp Web makes them: the panel shows the message under it before the worker sends it. */
+function newMsgId() {
+  const b = crypto.getRandomValues(new Uint8Array(9))
+  return `3EB0${[...b].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`
+}
+
+/** Sends one after the other per chat, so the messages arrive in the order they were typed. */
+const outbox = new Map()
+
+/** A text shows in the chat at once (a clock as its status); the worker sends it after, and its copy replaces this one. */
+function sendText(box, chat, text, mentions) {
+  const q = S.replyTo
+  const m = {
+    id: newMsgId(),
+    local: true,
+    fromMe: true,
+    from: null,
+    pushName: null,
+    t: Math.floor(Date.now() / 1000),
+    kind: 'text',
+    text,
+    thumb: null,
+    media: null,
+    quoted: q ? { id: q.id, from: q.from, text: q.text || q.media?.name || '', kind: q.kind } : null,
+    reactions: [],
+    status: 'pending',
+    edited: false,
+    forwarded: false,
+    viewOnce: false,
+    mentions,
+    transcript: null,
+    location: null,
+    poll: null
+  }
+  chat.messages = merge(chat.messages, [m])
+  const row = chatRow(chat.id)
+  if (row) {
+    row.last = { fromMe: true, from: null, text, kind: 'text' }
+    row.t = Math.max(row.t, m.t)
+  }
+  useEmoji(countEmoji(text))
+  box.value = ''
+  S.typed = false
+  autoGrow(box)
+  saveDraft(chat, '')
+  S.replyTo = null
+  S.picked = []
+  S.scroll = 'bottom'
+  S.error = null
+  chat.unreadFrom = 0
+  render()
+  box.focus({ preventScroll: true })
+  queueSend({ acct: S.nav.acct, chat }, m)
+}
+
+function queueSend(to, m) {
+  const key = `${to.acct}/${to.chat.id}`
+  const run = (outbox.get(key) ?? Promise.resolve()).then(() => deliver(to, m))
+  outbox.set(key, run)
+  void run.finally(() => outbox.get(key) === run && outbox.delete(key))
+}
+
+async function deliver(to, m) {
+  const { acct } = to
+  const id = to.chat.id
+  // Left and opened again while it went: the open chat is a new object.
+  const here = () => (S.chat?.acct === acct && S.chat?.id === id ? S.chat : to.chat)
+  let chat
+  try {
+    const sent = await request('message.send', { acct, chat: id, id: m.id, text: m.text, ...(m.quoted ? { replyTo: m.quoted.id } : {}), ...(m.mentions.length ? { mentions: m.mentions } : {}) }, LONG)
+    chat = here()
+    // The worker's copy (same id) replaces the local one, unless its event came first.
+    if (chat.messages.some((x) => x.id === m.id && x.local)) chat.messages = merge(chat.messages, [sent])
+  } catch (e) {
+    chat = here()
+    const shown = chat.messages.find((x) => x.id === m.id)
+    // Its event can come before the answer fails (a time-out): then WhatsApp has it.
+    if (shown && !shown.local) return
+    chat.messages = merge(chat.messages, [{ ...(shown ?? m), status: 'error', why: e.message }])
+    if (S.chat !== chat) toast(`Not sent to ${chatRow(id)?.name ?? 'a chat'}: ${e.message}`)
+  }
+  keepChat(chat)
+  renderSoon()
+}
+
+function retrySend(m) {
+  const chat = S.chat
+  chat.messages = merge(chat.messages, [{ ...m, status: 'pending', why: null }])
+  render()
+  root.querySelector('[data-k="composer"]')?.focus({ preventScroll: true })
+  queueSend({ acct: S.nav.acct, chat }, m)
+}
+
+function dropLocal(m) {
+  S.chat.messages = S.chat.messages.filter((x) => x.id !== m.id)
+  keepChat(S.chat)
+  render()
 }
 
 // ---------- voice messages ----------

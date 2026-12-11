@@ -839,12 +839,12 @@ export class Session {
   // ---------- actions ----------
 
   /** The jid to send to: the chat id, a group, or a phone jid. */
-  async send(chat: string, content: AnyMessageContent, quotedId?: string): Promise<Msg> {
+  async send(chat: string, content: AnyMessageContent, quotedId?: string, messageId?: string): Promise<Msg> {
     chat = this.store.canon(chat)
     const sock = this.ready()
     const quoted = quotedId ? await this.store.find(chat, quotedId) : undefined
     // A file upload that hangs fails after 2 minutes instead of waiting for ever.
-    const sent = await sock.sendMessage(chat, content, { ...(quoted ? { quoted } : {}), mediaUploadTimeoutMs: 120_000 })
+    const sent = await sock.sendMessage(chat, content, { ...(quoted ? { quoted } : {}), ...(messageId ? { messageId } : {}), mediaUploadTimeoutMs: 120_000 })
     if (!sent) throw new Error('WhatsApp did not take the message')
     await this.store.add(chat, [sent])
     await this.noteLast(chat)

@@ -118,8 +118,15 @@ const handlers = {
     }
     return { chat: id, messages: before ? [] : structuredClone(history[id] ?? []), more: false, names }
   },
-  'message.send': ({ chat, text, replyTo, mentions }) => {
-    const m = msg(`m${seq++}`, ME, 0, text, { status: 'sent', mentions: mentions ?? [], quoted: replyTo ? { id: replyTo, from: ROBIN, text: 'quoted', kind: 'text' } : null })
+  // As the worker: WhatsApp gets the panel's id. `window.__sendSlow` (ms) holds the answer;
+  // `window.__sendFail` fails the next send.
+  'message.send': async ({ chat, id, text, replyTo, mentions }) => {
+    if (window.__sendSlow) await new Promise((resolve) => setTimeout(resolve, window.__sendSlow))
+    if (window.__sendFail) {
+      window.__sendFail = false
+      throw Object.assign(new Error('Not connected'), { code: 'unavailable' })
+    }
+    const m = msg(id ?? `m${seq++}`, ME, 0, text, { status: 'sent', mentions: mentions ?? [], quoted: replyTo ? { id: replyTo, from: ROBIN, text: 'quoted', kind: 'text' } : null })
     history[chat] = [...(history[chat] ?? []), m]
     return m
   },
@@ -219,7 +226,7 @@ window.orca = {
       if (!fn) throw Object.assign(new Error(`no handler ${name}`), { code: 'unknown_method' })
       // Orca's cap on a panel request.
       if (new TextEncoder().encode(JSON.stringify(input ?? null)).length > 66560) throw new Error('message too large')
-      return structuredClone(fn(input ?? {}))
+      return structuredClone(await fn(input ?? {}))
     },
     on: (event, fn) => ((listeners[event] ??= []).push(fn), { dispose() {} })
   },

@@ -656,13 +656,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { chat, messages, more, names: names(s, [chat, ...messages.flatMap(msgJids)]) }
   })
 
-  orca.panels.handle('message.send', async ({ acct, chat, text, replyTo, mentions }) => {
+  orca.panels.handle('message.send', async ({ acct, chat, id, text, replyTo, mentions }) => {
     const s = session(acct)
     if (!isJid(chat)) bad('chat is required')
     chat = s.store.canon(chat)
     if (typeof text !== 'string' || !text.trim() || text.length > 60_000) bad('Text of 1-60000 characters')
     const ments = Array.isArray(mentions) ? mentions.filter(isJid).slice(0, 256) : []
-    return s.send(chat, { text, ...(ments.length ? { mentions: ments } : {}) }, isId(replyTo) ? replyTo : undefined)
+    // The panel already shows the message under this id: WhatsApp gets the same one.
+    const messageId = typeof id === 'string' && /^3EB0[0-9A-F]{18}$/.test(id) ? id : undefined
+    return s.send(chat, { text, ...(ments.length ? { mentions: ments } : {}) }, isId(replyTo) ? replyTo : undefined, messageId)
   })
 
   orca.panels.handle('message.react', async ({ acct, chat, id, emoji }) => {

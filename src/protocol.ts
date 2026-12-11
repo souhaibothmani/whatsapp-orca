@@ -138,7 +138,7 @@ declare module 'orca' {
     'chats.list': { input: { acct: string }; output: { chats: ChatRow[]; names: Names; me: string } }
     /** `chat` is the id the worker keeps it under (a LID chat moves to the phone number). */
     'messages.load': { input: { acct: string; chat: string; before?: string }; output: MessagesPage & { chat: string; names: Names } }
-    'message.send': { input: { acct: string; chat: string; text: string; replyTo?: string; mentions?: string[] }; output: Msg }
+    'message.send': { input: { acct: string; chat: string; id?: string; text: string; replyTo?: string; mentions?: string[] }; output: Msg }
     'message.react': { input: { acct: string; chat: string; id: string; emoji: string }; output: { ok: true } }
     /** Forwards one message to up to 5 chats, as WhatsApp allows. */
     'message.forward': { input: { acct: string; chat: string; id: string; to: string[] }; output: { sent: number; failed: string[] } }
