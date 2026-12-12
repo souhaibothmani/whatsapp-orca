@@ -57,6 +57,8 @@ const MAX_WAITING = 20
 const FAILED_FAST_MS = 1500
 /** Orca's bundle id: `open -b` finds the app whatever its name in /Applications. */
 const ORCA_BUNDLE = 'com.stablyai.orca'
+/** The sound setting is waited for this long at most. */
+const SETTINGS_MS = 1000
 /** A target from the fallback opens if a panel comes back within this time. */
 const PENDING_MS = 60_000
 
@@ -184,10 +186,24 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
     await orca.host.call('notifications.show', { title: lines.app, body: [lines.who, lines.text].filter(Boolean).join('\n') }).catch((e: Error) => orca.log(`notification failed: ${e.message}`))
   }
 
+  /** The sound picked in Settings; a slow answer (over 1 s) gives the default, not a late note. */
+  const readSound = async (): Promise<Sound> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), SETTINGS_MS)))
+    try {
+      return soundOf(await Promise.race([orca.host.call('settings.get', {}).catch(() => null), late]))
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   const native = async (bin: string, note: Note) => {
     const { spawn } = await import('node:child_process')
     const started = Date.now()
     const group = note.group ?? null
+    // Read before the loop below: no wait between ending the older note and starting this one.
+    const sound = await readSound()
+    const icon = await iconPath()
     // A newer note of the same group (one chat, one meeting) takes the older one's place: end it
     // here, marked, so its quiet exit is not taken for a failure.
     for (const w of waiting) {
@@ -196,8 +212,7 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
         w.kill()
       }
     }
-    const sound = soundOf(await orca.host.call('settings.get', {}).catch(() => null))
-    const child = spawn(bin, alerterArgs(note, await iconPath(), sender, app, sound), { stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn(bin, alerterArgs(note, icon, sender, app, sound), { stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     child.stdout?.on('data', (c: Uint8Array) => (out += Buffer.from(c).toString('utf8')))
     const entry = { group, replaced: false, kill: () => child.kill() }
