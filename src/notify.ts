@@ -26,9 +26,22 @@ export type Note = {
 
 /** What the worker needs from Orca. */
 type Host = {
-  host: { call(method: 'notifications.show', params: { title: string; body?: string }): Promise<unknown> }
+  /** `notifications.show` ({ title, body }) and `settings.get` ({}). */
+  host: { call(method: string, params: object): Promise<unknown> }
   panels: { post(event: 'notify.open', payload: { target: Target }): void }
   log(message: string): void
+}
+
+/**
+ * The sounds a notification can play, as `notificationSound` in the manifest's settings: the Mac's
+ * own (in /System/Library/Sounds), "default" (the one set in System Settings) or none.
+ */
+export const SOUNDS = ['default', 'none', 'Basso', 'Blow', 'Bottle', 'Frog', 'Funk', 'Glass', 'Hero', 'Morse', 'Ping', 'Pop', 'Purr', 'Sosumi', 'Submarine', 'Tink'] as const
+export type Sound = (typeof SOUNDS)[number]
+/** The setting a person chose in Orca's Settings, or "default" (not set, not readable, not known). */
+export function soundOf(settings: unknown): Sound {
+  const v = (settings as { settings?: Record<string, unknown> } | null)?.settings?.notificationSound
+  return (SOUNDS as readonly unknown[]).includes(v) ? (v as Sound) : 'default'
 }
 
 /** Where Homebrew puts alerter, on Apple silicon and on Intel. */
@@ -60,12 +73,14 @@ export function clip(text: string, max: number): string {
  * The alerter command line for a note (exported for tests). Alerter 26 takes long options only;
  * the `--name=value` form also keeps a value that starts with "-" from being read as an option.
  */
-export function alerterArgs(note: Note, icon: string | null, sender: string, app = sender): string[] {
+export function alerterArgs(note: Note, icon: string | null, sender: string, app = sender, sound: Sound = 'default'): string[] {
   const lines = noteLines(note, app)
   const args = [`--title=${clip(lines.app, 80) || sender}`, `--message=${lines.text || ' '}`, `--timeout=${WAIT_S}`, '--json']
   if (lines.who) args.push(`--subtitle=${lines.who}`)
   if (icon) args.push(`--app-icon=${icon}`)
   if (note.group) args.push(`--group=${`${sender}:${note.group}`.slice(0, 120)}`)
+  // Without --sound alerter shows the notification in silence.
+  if (sound !== 'none') args.push(`--sound=${sound}`)
   return args
 }
 
@@ -181,7 +196,8 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
         w.kill()
       }
     }
-    const child = spawn(bin, alerterArgs(note, await iconPath(), sender, app), { stdio: ['ignore', 'pipe', 'ignore'] })
+    const sound = soundOf(await orca.host.call('settings.get', {}).catch(() => null))
+    const child = spawn(bin, alerterArgs(note, await iconPath(), sender, app, sound), { stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     child.stdout?.on('data', (c: Uint8Array) => (out += Buffer.from(c).toString('utf8')))
     const entry = { group, replaced: false, kill: () => child.kill() }

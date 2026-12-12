@@ -95,7 +95,7 @@ brew install vjeantet/tap/alerter
 ```
 
 Then the notifications are native, with the WhatsApp icon, and a click brings Orca to the front and
-opens the chat at that message.
+opens the chat at that message. Pick the sound (or none) in Orca's **Settings**, under the plugin: **Notification sound**. Without alerter the sound is the one macOS gives Orca.
 
 Without alerter (or off a Mac) Orca shows its own notification ("WhatsApp" as title, after the
 plugin id Orca puts in front; "Sender · Group" over the text). A click

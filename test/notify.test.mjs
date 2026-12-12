@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isIncoming } from '../src/convert.ts'
 import { createBadge, noteFor, noteText, quietReason, unreadChats } from '../src/notes.ts'
-import { alerterArgs, createNotifier } from '../src/notify.ts'
+import { alerterArgs, createNotifier, soundOf } from '../src/notify.ts'
 import { fakeOrca } from '../dev/fake-orca.mjs'
 
 const ROBIN = '15550000002@s.whatsapp.net'
@@ -77,6 +77,18 @@ test('alerter command line', () => {
   assert.ok(args.includes('--subtitle=Sofia · Acme team'))
   assert.ok(args.includes('--app-icon=/x/assets/notify.png'))
   assert.ok(args.includes(`--group=whatsapp-orca:${GROUP}`))
+  // The Mac's default sound unless a person picked another, or none.
+  assert.ok(args.includes('--sound=default'))
+  assert.ok(alerterArgs(n, null, 'whatsapp-orca', 'WhatsApp', 'Glass').includes('--sound=Glass'))
+  assert.ok(!alerterArgs(n, null, 'whatsapp-orca', 'WhatsApp', 'none').some((a) => a.startsWith('--sound')))
+})
+
+test('notification sound from the settings', () => {
+  assert.equal(soundOf({ settings: { notificationSound: 'Ping' } }), 'Ping')
+  assert.equal(soundOf({ settings: { notificationSound: 'none' } }), 'none')
+  assert.equal(soundOf({ settings: {} }), 'default')
+  assert.equal(soundOf({ settings: { notificationSound: '../evil' } }), 'default')
+  assert.equal(soundOf(null), 'default')
 })
 
 test('fallback without alerter: Orca notification, the app as title, who and where over the text, target pending once', async () => {
