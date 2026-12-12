@@ -199,7 +199,6 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
 
   const native = async (bin: string, note: Note) => {
     const { spawn } = await import('node:child_process')
-    const started = Date.now()
     const group = note.group ?? null
     // Read before the loop below: no wait between ending the older note and starting this one.
     const sound = await readSound()
@@ -212,6 +211,8 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
         w.kill()
       }
     }
+    // From the spawn: the wait for the sound is not alerter's time.
+    const started = Date.now()
     const child = spawn(bin, alerterArgs(note, icon, sender, app, sound), { stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     child.stdout?.on('data', (c: Uint8Array) => (out += Buffer.from(c).toString('utf8')))
