@@ -614,6 +614,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         pinned: c.pinned > 0,
         muted: c.muteUntil === -1 || c.muteUntil > now,
         readOnly: c.readOnly,
+        toRead: !!c.toRead,
         last: c.last ? { fromMe: c.last.fromMe, from: c.last.from, text: c.last.text.slice(0, 200), kind: c.last.kind } : null
       }))
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (s.store.meta.chats[b.id].pinned - s.store.meta.chats[a.id].pinned) || b.t - a.t)
@@ -749,8 +750,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     const s = session(acct)
     if (!isJid(chat)) bad('chat is required')
     chat = s.store.canon(chat)
+    // Seen in a panel: out of "To read" (markRead tells the panels the list changed).
+    const meta = s.store.meta.chats[chat]
+    if (meta?.toRead) meta.toRead = 0
     await s.markRead(chat)
     return { ok: true as const }
+  })
+
+  orca.panels.handle('chat.toRead', async ({ acct, chat, on }) => {
+    const s = session(acct)
+    if (!isJid(chat)) bad('chat is required')
+    if (typeof on !== 'boolean') bad('on is required')
+    chat = s.store.canon(chat)
+    // A chat that is gone (deleted meanwhile) is not made again by its mark.
+    if (!s.store.meta.chats[chat]) throw Object.assign(new Error('That chat is no longer here.'), { code: 'not_found' })
+    return { ok: true as const, phone: await s.setToRead(chat, on) }
   })
 
   orca.panels.handle('chat.refetch', async ({ acct, chat }) => {

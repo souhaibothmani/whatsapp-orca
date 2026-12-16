@@ -24,6 +24,8 @@ export type ChatMeta = {
   /** Muted until (seconds); -1 for always. */
   muteUntil: number
   readOnly: boolean
+  /** When it was put in "To read" in Orca (seconds); missing or 0 when not. Only Orca knows it. */
+  toRead?: number
   /** The newest message shown, for the chat list. */
   last?: { id: string; fromMe: boolean; from: string | null; text: string; kind: MsgKind }
 }
@@ -105,7 +107,7 @@ export class Store {
     const old = this.meta.chats[l]
     if (old) {
       const into = this.meta.chats[p]
-      this.meta.chats[p] = into ? { ...into, unread: into.unread + old.unread, t: Math.max(into.t, old.t), name: into.name ?? old.name } : { ...old, id: p }
+      this.meta.chats[p] = into ? { ...into, unread: into.unread + old.unread, t: Math.max(into.t, old.t), name: into.name ?? old.name, toRead: Math.max(into.toRead ?? 0, old.toRead ?? 0) || undefined } : { ...old, id: p }
       delete this.meta.chats[l]
       const moved = await this.messages(l)
       if (moved.length) await this.add(p, moved)

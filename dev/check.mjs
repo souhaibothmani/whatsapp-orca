@@ -80,6 +80,56 @@ if (!(await page.isVisible('.menu-row:has-text("WhatsApp Business") [aria-label=
 await snap('1c-account-muted')
 await page.mouse.click(200, 700)
 
+// To read: from the chat's head the chat goes to its own section on top, unread, and the panel is
+// back on the list. A read still waiting for its 3 s timer does not take it out again.
+const ROBIN_ID = '15550000002@s.whatsapp.net'
+await page.click('.chat-item >> text=Sofia')
+await page.waitForSelector('text=Thanks for the review!')
+await page.click('[aria-label="Back"]')
+await page.click('.chat-item >> text=Robin Vale')
+await page.waitForSelector('text=Are you free tomorrow?')
+const readsAtMark = (await calls('chat.read')).length
+await page.click('[aria-label^="Mark to read"]')
+await page.waitForSelector('.to-read .chat-item >> text=Robin Vale')
+if (await page.isVisible(compose)) fail('marking to read did not go back to the list')
+if (JSON.stringify((await calls('chat.toRead')).at(-1)) !== JSON.stringify({ acct: 'a1', chat: ROBIN_ID, on: true })) fail('chat.toRead not sent')
+if ((await page.locator('.chat-item >> text=Robin Vale').count()) !== 1) fail('marked chat shown twice')
+if ((await page.locator('.to-read .badge').textContent()) !== '1') fail('marked chat has no unread badge')
+await page.waitForTimeout(3500)
+if ((await calls('chat.read')).slice(readsAtMark).some((r) => r.chat === ROBIN_ID)) fail('a waiting read went after the To read mark')
+if (!(await page.isVisible('.to-read .chat-item >> text=Robin Vale'))) fail('marked chat left To read by itself')
+await snap('1d-to-read')
+// Folded and open again.
+await page.click('.to-read .section-head')
+if (await page.isVisible('.to-read .chat-item')) fail('To read did not fold')
+await page.click('.to-read .section-head')
+// Opened again: read, and out of To read.
+await page.click('.to-read .chat-item >> text=Robin Vale')
+await page.waitForSelector('text=Are you free tomorrow?')
+await page.waitForTimeout(3200)
+if (!(await calls('chat.read')).some((r) => r.chat === ROBIN_ID)) fail('opening a To read chat did not read it')
+await page.click('[aria-label="Back"]')
+await page.waitForTimeout(400)
+if (await page.isVisible('.to-read')) fail('To read still shown after the chat was opened')
+if ((await page.evaluate(() => window.__toRead())).length) fail('worker still has the chat in To read')
+// The button on the row takes it out without opening it.
+await page.click('.chat-item >> text=Robin Vale')
+await page.waitForSelector('text=Are you free tomorrow?')
+await page.evaluate(() => (window.__unreadFail = true))
+await page.click('[aria-label^="Mark to read"]')
+await page.waitForSelector('.toast >> text=WhatsApp did not get the unread mark', { timeout: 3000 }).catch(() => fail('no toast when WhatsApp did not get the unread mark'))
+await page.evaluate(() => (window.__unreadFail = false))
+await page.click('[aria-label="Take Robin Vale out of To read"]')
+await page.waitForTimeout(400)
+if (JSON.stringify((await calls('chat.toRead')).at(-1)) !== JSON.stringify({ acct: 'a1', chat: ROBIN_ID, on: false })) fail('take out not sent')
+if (await page.isVisible('.to-read')) fail('To read still shown after take out')
+if (await page.isVisible(compose)) fail('take out opened the chat')
+const orderAfter = await page.locator('.chat-item .chat-name').allTextContents()
+// Archived is still unfolded from above.
+if (orderAfter.join('|') !== 'Acme team|Robin Vale|Sofia|+15550000004 ~ Pat') fail('chat order after To read: ' + orderAfter.join('|'))
+// The toast goes before the next screenshots.
+await page.waitForSelector('.toast', { state: 'detached', timeout: 8000 }).catch(() => undefined)
+
 // Group chat: every kind of message shows.
 await page.click('.chat-item >> text=Acme team')
 await page.waitForSelector('text=Fixed, redeploying now.')

@@ -138,7 +138,8 @@ const ICONS = {
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
-  poll: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>'
+  poll: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  bookmark: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>'
 }
 
 function icon(name, cls) {
@@ -278,6 +279,8 @@ const S = {
   query: '',
   filter: 'all',
   archived: false,
+  /** The "To read" section is folded. */
+  toReadFolded: false,
   chat: null,
   drafts: new Map(),
   replyTo: null,
@@ -778,8 +781,10 @@ function homeScreen() {
   if (S.chats === null) body = [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })]
   else {
     const shown = filterChats(S.chats, S.query, S.filter)
-    const main = shown.filter((c) => !c.archived)
-    const arch = shown.filter((c) => c.archived)
+    // Chats in "To read" leave their place (archived ones too) for their own section on top.
+    const marked = shown.filter((c) => c.toRead)
+    const main = shown.filter((c) => !c.archived && !c.toRead)
+    const arch = shown.filter((c) => c.archived && !c.toRead)
     // Thousands of chats: the first rows only, more as the list nears its end. Filters and search
     // still look at every chat.
     const max = typeof IntersectionObserver === 'function' ? S.rows : Infinity
@@ -787,6 +792,14 @@ function homeScreen() {
     const room = max - drawn.length
     const cut = drawn.length < main.length || (S.archived && arch.length > room)
     body = [
+      marked.length
+        ? h(
+            'div',
+            { class: 'section to-read' },
+            h('button', { class: 'section-head', 'aria-expanded': S.toReadFolded ? 'false' : 'true', onclick: () => ((S.toReadFolded = !S.toReadFolded), render()) }, icon('bookmark'), `To read (${marked.length})`, h('span', { class: `fold${S.toReadFolded ? '' : ' open'}` }, icon('chevron'))),
+            S.toReadFolded ? null : marked.map(toReadItem)
+          )
+        : null,
       drawn.map(chatItem),
       arch.length && drawn.length === main.length
         ? h(
@@ -824,6 +837,44 @@ function chatItem(c) {
       )
     )
   )
+}
+
+/** A row of the "To read" section: the chat's row, with a button on the right that takes it out. */
+function toReadItem(c) {
+  return h(
+    'div',
+    { class: 'to-read-row', key: `tr-${c.id}` },
+    chatItem(c),
+    h('button', { class: 'icon-btn to-read-off', 'aria-label': `Take ${c.name} out of To read`, tip: 'Take out of To read', onclick: () => void setToRead(c.id, false) }, icon('bookmark'))
+  )
+}
+
+/**
+ * Puts a chat in "To read" or takes it out. In: WhatsApp marks it unread too (as the phone's "Mark as
+ * unread"), and the panel goes back to the list, so the open chat does not read it again. Out: only
+ * the list changes. The row changes at once; the worker's list follows.
+ */
+async function setToRead(id, on) {
+  const acct = S.nav.acct
+  if (!acct) return
+  const row = chatRow(id)
+  if (row) {
+    row.toRead = on
+    if (on && !row.unread) row.unread = 1
+  }
+  if (on) {
+    // A read still waiting for its timer would come after the mark and take it out again.
+    readQueue.delete(`${acct}\n${id}`)
+    if (S.nav.screen === 'chat' && S.nav.chat === id) go({ screen: 'home', chat: null })
+  }
+  render()
+  try {
+    const { phone } = await request('chat.toRead', { acct, chat: id, on })
+    if (on && !phone) toast('In To read. WhatsApp did not get the unread mark: the phone still shows it read.')
+  } catch (e) {
+    toast(`Not changed: ${e?.message || e}`)
+  }
+  if (acct === S.nav.acct) chatsLater()
 }
 
 // ---------- one chat ----------
@@ -1018,18 +1069,23 @@ function fetchedSome(chat, newIds) {
 let readTimer = null
 let readAt = 0
 /** The chats to mark read when the timer fires, as they were when marked (not the chat open then). */
-const toRead = new Map()
+const readQueue = new Map()
 function markRead() {
   const row = chatRow(S.chat?.id)
-  if (!S.chat || document.visibilityState !== 'visible') return
-  if (row) row.unread = 0
-  toRead.set(`${S.nav.acct}\n${S.chat.id}`, { acct: S.nav.acct, chat: S.chat.id })
+  // Only the chat on screen: a load that ends after the panel went back to the list reads nothing.
+  if (!S.chat || S.nav.screen !== 'chat' || document.visibilityState !== 'visible') return
+  if (row) {
+    row.unread = 0
+    // Read here: out of "To read" (the worker takes it out with the read).
+    row.toRead = false
+  }
+  readQueue.set(`${S.nav.acct}\n${S.chat.id}`, { acct: S.nav.acct, chat: S.chat.id })
   if (readTimer) return
   const run = () => {
     readTimer = null
     readAt = Date.now()
-    for (const r of toRead.values()) void request('chat.read', r).catch(() => undefined)
-    toRead.clear()
+    for (const r of readQueue.values()) void request('chat.read', r).catch(() => undefined)
+    readQueue.clear()
   }
   const since = Date.now() - readAt
   if (since >= 3000) run()
@@ -1066,6 +1122,7 @@ function chatScreen() {
       avatar(chat.id, name, 'sm'),
       h('span', { class: 'chat-head-text' }, h('span', { class: 'head-title' }, name), sub ? h('span', { class: 'muted small' }, sub) : null)
     ),
+    iconButton('bookmark', 'Mark to read: read it later (back to the list, unread on WhatsApp)', () => void setToRead(chat.id, true)),
     iconButton('refresh', 'Get the last 50 messages again from the phone', refetch, { disabled: !!chat.fetching }),
     iconButton('search', `Search messages (${MOD}+F)`, openSearch),
     chat.fetching ? h('div', { class: 'fetch-bar', role: 'progressbar', 'aria-label': 'Getting messages from the phone' }) : null

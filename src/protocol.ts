@@ -44,6 +44,8 @@ export type ChatRow = {
   muted: boolean
   /** A group or channel where only admins write. */
   readOnly: boolean
+  /** In the "To read" list (marked in Orca to read later). */
+  toRead: boolean
   last: { fromMe: boolean; from: string | null; text: string; kind: MsgKind } | null
 }
 
@@ -151,6 +153,8 @@ declare module 'orca' {
      */
     'message.copy': { input: { acct: string; chat: string; id: string }; output: { files: number; textOnly: boolean; reason: string | null } }
     'chat.read': { input: { acct: string; chat: string }; output: { ok: true } }
+    /** Puts a chat in "To read" (and marks it unread on WhatsApp), or takes it out (WhatsApp unchanged). */
+    'chat.toRead': { input: { acct: string; chat: string; on: boolean }; output: { ok: true; phone: boolean } }
     'chat.refetch': { input: { acct: string; chat: string }; output: { done: 'asked' | 'recent' } }
     'chat.focus': { input: { acct: string; chat: string } | null; output: { ok: true } }
     'chat.start': { input: { acct: string; phone: string }; output: { chat: string } }

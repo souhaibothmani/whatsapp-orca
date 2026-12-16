@@ -16,6 +16,9 @@ here. The phone stays the main device.
    notifications and no count in Orca's status bar; its chats and badges stay).
 2. **Chats**: newest first, pinned on top, unread counts, muted chats (no notifications), archived
    chats folded at the bottom. Filters: All, Unread, Groups. The pencil starts a chat with a number.
+   **To read**: the bookmark in a chat's header puts it in a "To read" section on top of the list
+   (to read later) and marks it unread on WhatsApp, as the phone's "Mark as unread". Opening the chat
+   takes it out; so does the bookmark on its row. The list is kept by this plugin, not by WhatsApp.
 3. **Chat**: messages as bubbles, with WhatsApp's formatting (`*bold*`, `_italic_`, `~strike~`,
    ``` `code` ```, quotes), links, mentions, replies, forwarded marks, reactions, edits, deleted
    messages, ticks (sent, delivered, read), polls, locations, contacts and group events.

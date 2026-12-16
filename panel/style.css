@@ -2053,3 +2053,34 @@ body.dragging .drop-zone {
   font-size: calc(12px * var(--text, 1.15));
   user-select: all;
 }
+
+/* ---------- To read ---------- */
+
+/* A "To read" row: the chat's row, and the button that takes it out on the right. */
+.to-read-row {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+}
+
+.to-read-row:hover {
+  background: var(--hover);
+}
+
+.to-read-row .chat-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.to-read-row .chat-item:hover {
+  background: none;
+}
+
+.to-read .section-head svg,
+.to-read-off {
+  color: var(--wa);
+}
+
+.to-read-off svg {
+  fill: currentColor;
+}

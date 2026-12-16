@@ -592,3 +592,56 @@ test('raw message recipient: a LID with its number, nothing else', async () => {
   assert.equal(recipientLid({ recipient: '777@lid' }), null)
   assert.equal(recipientLid(undefined), null)
 })
+
+test('To read: marked unread on WhatsApp after a read still going; kept across a restart and a LID move', async () => {
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wa-toread-'))
+  const key = Buffer.from(newKey(), 'base64')
+  const events = []
+  const s = new Session('a000000000004', dir, key, () => undefined, { changed() {}, qr() {}, pairingCode() {}, linked() {}, ended() {}, chats: () => events.push('chats'), messages() {}, incoming() {}, mediaGone() {} })
+  await s.store.add(ROBIN, [wa('r1', { conversation: 'see you tomorrow' }, { key: { remoteJid: ROBIN, fromMe: false, id: 'r1' }, messageTimestamp: 5 })])
+  s.store.chat(ROBIN).t = 5
+  s.store.chat(ROBIN).unread = 1
+  // Not connected: in the list and unread here, WhatsApp not told.
+  assert.equal(await s.setToRead(ROBIN, true), false)
+  assert.ok(s.store.meta.chats[ROBIN].toRead > 0)
+  assert.equal(s.store.meta.chats[ROBIN].unread, 1)
+  // Connected, and a read (the chat was open) is still going: its read mark goes first, then the unread one.
+  const sent = []
+  s.sock = {
+    readMessages: () => new Promise((r) => setTimeout(r, 30)),
+    chatModify: async (mod, jid) => void sent.push([mod.markRead, jid, mod.lastMessages[0].key.id])
+  }
+  s.status = 'open'
+  const read = s.markRead(ROBIN)
+  const marked = s.setToRead(ROBIN, true)
+  await read
+  assert.equal(await marked, true)
+  assert.deepEqual(sent, [[true, ROBIN, 'r1'], [false, ROBIN, 'r1']])
+  assert.equal(s.store.meta.chats[ROBIN].unread, 1, 'the read did not leave it read')
+  assert.ok(events.includes('chats'))
+  // WhatsApp refuses: false, still in the list.
+  s.sock.chatModify = async () => {
+    throw new Error('offline')
+  }
+  assert.equal(await s.setToRead(ROBIN, true), false)
+  assert.ok(s.store.meta.chats[ROBIN].toRead > 0)
+  // Out: only the list changes, nothing goes to WhatsApp.
+  sent.length = 0
+  s.sock.chatModify = async (mod) => void sent.push(mod.markRead)
+  assert.equal(await s.setToRead(ROBIN, false), true)
+  assert.equal(s.store.meta.chats[ROBIN].toRead, 0)
+  assert.equal(s.store.meta.chats[ROBIN].unread, 1)
+  assert.deepEqual(sent, [])
+  // A chat known by its LID keeps its mark when it moves to the number; the mark is on disk.
+  const LID = '779@lid'
+  await s.store.add(LID, [wa('l1', { conversation: 'hi' }, { key: { remoteJid: LID, fromMe: false, id: 'l1' }, messageTimestamp: 6 })])
+  s.store.chat(LID).toRead = 123
+  await s.store.mapLid(LID, '15550000005@s.whatsapp.net')
+  assert.equal(s.store.meta.chats['15550000005@s.whatsapp.net'].toRead, 123)
+  await s.store.flush()
+  const again = new Store(dir, key, () => undefined)
+  await again.load()
+  assert.equal(again.meta.chats['15550000005@s.whatsapp.net'].toRead, 123)
+  await s.store.destroy()
+})

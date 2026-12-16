@@ -862,7 +862,20 @@ export class Session {
     return m
   }
 
+  /** The read marks still going to WhatsApp, by chat: an unread mark goes after them. */
+  private reading = new Map<string, Promise<void>>()
+
   async markRead(chat: string): Promise<void> {
+    const run = this.sendRead(chat)
+    this.reading.set(chat, run)
+    try {
+      await run
+    } finally {
+      if (this.reading.get(chat) === run) this.reading.delete(chat)
+    }
+  }
+
+  private async sendRead(chat: string): Promise<void> {
     const meta = this.store.chat(chat)
     const list = await this.store.messages(chat)
     const unreadTheirs = list.filter((m) => !m.key.fromMe && !m.messageStubType).slice(-Math.max(meta.unread, 1))
@@ -875,6 +888,35 @@ export class Session {
     if (unreadTheirs.length) await sock.readMessages(unreadTheirs.map((m) => m.key)).catch((e) => this.log(`read receipt failed: ${(e as Error).message}`))
     const last = list[list.length - 1]
     if (last) await sock.chatModify({ markRead: true, lastMessages: [{ key: last.key, messageTimestamp: last.messageTimestamp }] }, chat).catch((e) => this.log(`mark read on phone failed: ${(e as Error).message}`))
+  }
+
+  /**
+   * Puts a chat in "To read" (Orca's own list) and marks it unread on WhatsApp, as the phone's
+   * "Mark as unread" does; or takes it out of the list, with WhatsApp left as it is.
+   * False when WhatsApp did not get the unread mark (not connected, or it failed).
+   */
+  async setToRead(chat: string, on: boolean): Promise<boolean> {
+    // A read sent just before (the chat was open a moment ago) goes first: its unread 0 and its
+    // read mark on WhatsApp must not land after this mark.
+    if (on) await this.reading.get(chat)?.catch(() => undefined)
+    const meta = this.store.chat(chat)
+    meta.toRead = on ? Math.floor(Date.now() / 1000) : 0
+    if (on && !meta.unread) meta.unread = 1
+    this.store.touch()
+    this.hooks.chats()
+    if (!on) return true
+    const sock = this.sock
+    if (!sock || this.status !== 'open') return false
+    const list = await this.store.messages(chat)
+    const last = list[list.length - 1]
+    if (!last) return false
+    try {
+      await sock.chatModify({ markRead: false, lastMessages: [{ key: last.key, messageTimestamp: last.messageTimestamp }] }, chat)
+      return true
+    } catch (e) {
+      this.log(`mark unread on phone failed: ${(e as Error).message}`)
+      return false
+    }
   }
 
   private noteUndecrypted(chat: string, m: WAMessage): void {

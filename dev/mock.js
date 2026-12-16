@@ -53,7 +53,12 @@ let accounts = location.hash === '#link' ? [] : [
   { id: 'a1', label: 'WhatsApp', kind: 'personal', phone: '15550000001', name: 'Sam', status: 'open', syncing: false },
   { id: 'a2', label: 'WhatsApp Business', kind: 'business', phone: '15550000009', name: 'Acme Shop', status: 'connecting', syncing: false }
 ]
-const chats = () => [
+// Chats in "To read" (as the worker keeps them), and the unread marks set or cleared since.
+const toReadSet = new Set()
+const unreadNow = new Map()
+window.__toRead = () => [...toReadSet]
+const chats = () => rows().map((c) => ({ ...c, toRead: toReadSet.has(c.id), unread: unreadNow.get(c.id) ?? c.unread }))
+const rows = () => [
   { id: GROUP, name: 'Acme team', group: true, unread: 3, t: history[GROUP].at(-1).t, archived: false, pinned: true, muted: false, readOnly: false, last: { fromMe: true, from: ME, text: 'Fixed, redeploying now.', kind: 'text' } },
   { id: ROBIN, name: 'Robin Vale', group: false, unread: 0, t: history[ROBIN].at(-1).t, archived: false, pinned: false, muted: false, readOnly: false, last: { fromMe: true, from: ME, text: 'Yes, after 10.', kind: 'text' } },
   { id: SOFIA, name: 'Sofia', group: false, unread: 1, t: history[SOFIA].at(-1).t, archived: false, pinned: false, muted: true, readOnly: false, last: { fromMe: false, from: SOFIA, text: 'Thanks for the review!', kind: 'text' } },
@@ -136,7 +141,20 @@ const handlers = {
   'message.edit': () => ({ ok: true }),
   // As the worker: the photo goes with its file, the voice message is "too large", the rest is text.
   'message.copy': ({ id }) => (id === 'g4' ? { files: 1, textOnly: false, reason: null } : id === 'g5' ? { files: 0, textOnly: true, reason: 'the file is over 100 MB' } : { files: 0, textOnly: false, reason: null }),
-  'chat.read': () => ({ ok: true }),
+  'chat.read': ({ chat }) => {
+    if (toReadSet.delete(chat)) emit('chats.changed', { acct: 'a1' })
+    unreadNow.delete(chat)
+    return { ok: true }
+  },
+  // As the worker: in, the chat is unread (1 at least) and WhatsApp got the mark (`window.__unreadFail`: not).
+  'chat.toRead': ({ chat, on }) => {
+    if (on) {
+      toReadSet.add(chat)
+      if (!(chats().find((c) => c.id === chat)?.unread)) unreadNow.set(chat, 1)
+    } else toReadSet.delete(chat)
+    emit('chats.changed', { acct: 'a1' })
+    return { ok: true, phone: !(on && window.__unreadFail) }
+  },
   // The phone sends one message the panel did not have, a moment later (as a history answer).
   'chat.refetch': ({ chat }) => {
     setTimeout(() => {
