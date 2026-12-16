@@ -898,7 +898,12 @@ export class Session {
   async setToRead(chat: string, on: boolean): Promise<boolean> {
     // A read sent just before (the chat was open a moment ago) goes first: its unread 0 and its
     // read mark on WhatsApp must not land after this mark.
-    if (on) await this.reading.get(chat)?.catch(() => undefined)
+    if (on) {
+      await this.reading.get(chat)?.catch(() => undefined)
+      // Meanwhile the chat can have gone (deleted) or moved to its number: no empty chat comes back.
+      chat = this.store.canon(chat)
+      if (!this.store.meta.chats[chat]) throw Object.assign(new Error('That chat is no longer here.'), { code: 'not_found' })
+    }
     const meta = this.store.chat(chat)
     meta.toRead = on ? Math.floor(Date.now() / 1000) : 0
     if (on && !meta.unread) meta.unread = 1

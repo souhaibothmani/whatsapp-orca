@@ -2742,6 +2742,8 @@ function closeSearch() {
   if (from?.screen === 'chat' && from.chat) {
     S.nav = { ...S.nav, screen: 'chat', chat: from.chat }
     render()
+    // A load that ended while the search was open did not read the chat: read it now.
+    if (S.chat?.id === from.chat && S.chat.synced) markRead()
   } else go({ screen: 'home', chat: null })
 }
 
