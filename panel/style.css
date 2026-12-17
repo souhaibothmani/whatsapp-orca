@@ -793,10 +793,6 @@ svg {
   background: var(--mine);
 }
 
-.msg.found .bubble {
-  box-shadow: 0 0 0 2px #e8c33d;
-}
-
 .bubble.kind-sticker {
   background: none;
   padding: 0;

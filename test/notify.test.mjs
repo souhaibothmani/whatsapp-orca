@@ -159,3 +159,23 @@ test('status bar: "💬 N", only on a change, hidden at 0, errors swallowed', as
   await failing(4)
   assert.deepEqual(logs, ['status bar: desktop only'])
 })
+
+test('orcaCliPaths: the running Orca first, then installed and usual places', async () => {
+  const { orcaCliPaths } = await import('../src/notify.ts')
+  // On macOS the worker runs on Orca's Helper, inside Orca.app.
+  const helper = 'Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper'
+  const mac = orcaCliPaths('/Users/x', `/Users/x/Downloads/${helper}`, 'darwin')
+  assert.equal(mac[0], '/Users/x/Downloads/Orca.app/Contents/Resources/bin/orca')
+  assert.ok(mac.includes('/usr/local/bin/orca'))
+  assert.ok(mac.includes('/Applications/Orca.app/Contents/Resources/bin/orca'))
+  assert.ok(mac.includes('/Users/x/.local/bin/orca'))
+  assert.equal(orcaCliPaths('/Users/x', `/Applications/${helper}`, 'darwin')[0], '/Applications/Orca.app/Contents/Resources/bin/orca')
+  const linux = orcaCliPaths('/home/x', '/opt/Orca/orca-ide', 'linux')
+  assert.equal(linux[0], '/opt/Orca/resources/bin/orca-ide')
+  assert.ok(linux.includes('/home/x/.config/orca/linux-orca-cli-shim/orca'))
+  assert.ok(linux.includes('/usr/bin/orca-ide'))
+  assert.equal(new Set(linux).size, linux.length)
+  // Linux: never a bare `orca` (the GNOME screen reader).
+  assert.ok(linux.every((p) => p.endsWith('/orca-ide') || p.endsWith('linux-orca-cli-shim/orca')))
+  assert.ok(!orcaCliPaths(undefined).some((p) => p === 'orca' || p === '/usr/bin/orca'))
+})

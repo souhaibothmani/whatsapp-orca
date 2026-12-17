@@ -276,8 +276,31 @@ export function createNotifier(orca: Host, sender: string, iconUrl: URL | null, 
 
 // ---------- web links in Orca's own browser ----------
 
-/** Where Orca's command line is: macOS (Settings installs it), then Linux (the desktop app's shim). */
-export function orcaCliPaths(home: string | undefined): string[] {
+/**
+ * Where Orca's command line is. First the one inside the Orca that runs this worker: it is there
+ * without Settings' "Install the orca command". The worker runs on Orca's own program (on macOS its
+ * Helper, inside Orca.app), so the app is found from `exec`. Then the installed ones, and the usual
+ * places of the app. On Linux only `orca-ide` names and Orca's own shim: a bare `orca` there is the GNOME screen reader.
+ */
+export function orcaCliPaths(home: string | undefined, exec?: string, platform?: string): string[] {
+  const app = exec?.match(/^(\/.*?\.app)\//)?.[1]
+  const dir = exec?.startsWith('/') ? exec.slice(0, exec.lastIndexOf('/')) : null
+  const mac = [
+    ...(app ? [`${app}/Contents/Resources/bin/orca`] : []),
+    '/usr/local/bin/orca',
+    '/opt/homebrew/bin/orca',
+    ...['/Applications', ...(home ? [`${home}/Applications`] : [])].map((a) => `${a}/Orca.app/Contents/Resources/bin/orca`),
+    ...(home ? [`${home}/.local/bin/orca`] : [])
+  ]
+  const linux = [
+    ...(dir ? [`${dir}/resources/bin/orca-ide`] : []),
+    ...(home ? [`${home}/.config/orca/linux-orca-cli-shim/orca`, `${home}/.local/bin/orca-ide`] : []),
+    '/usr/bin/orca-ide',
+    '/opt/Orca/resources/bin/orca-ide'
+  ]
+  if (platform === 'darwin') return [...new Set(mac)]
+  if (platform === 'linux') return [...new Set(linux)]
+  // Not told: the places used before, without a guess from `exec`.
   return ['/usr/local/bin/orca', '/opt/homebrew/bin/orca', ...(home ? [`${home}/.config/orca/linux-orca-cli-shim/orca`] : []), '/opt/Orca/resources/bin/orca-ide']
 }
 
@@ -297,21 +320,22 @@ export function cliError(stdout: string, stderr: string): string | null {
 export async function openInOrca(url: string, paths?: string[]): Promise<void> {
   if (!/^https?:\/\/\S+$/i.test(url) || url.length > 8000) throw new Error('Not a web address.')
   const { execFile } = await import('node:child_process')
-  const all = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {}
+  const proc = (globalThis as { process?: { env: Record<string, string | undefined>; execPath?: string; platform?: string } }).process
+  const all = proc?.env ?? {}
   // Without the worker's ORCA_* variables: the command talks to this machine's Orca, never to a
   // paired server the worker may have been started for.
   const env = Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith('ORCA_')))
   const options = { timeout: 6_000, env } as { timeout: number }
   let last = 'Orca’s command line is not installed (Orca: Settings, Install the orca command)'
-  for (const bin of paths ?? orcaCliPaths(all.HOME)) {
+  for (const bin of paths ?? orcaCliPaths(all.HOME, proc?.execPath, proc?.platform)) {
     const error = await new Promise<{ code: unknown; message: string } | null>((done) =>
       execFile(bin, ['open-url', '--url', url, '--json'], options, (err, stdout, stderr) =>
         done(err ? { code: (err as { code?: unknown }).code, message: (err as { killed?: boolean }).killed ? 'Orca took too long' : (cliError(String(stdout ?? ''), String(stderr ?? '')) ?? 'Orca did not open it') } : null)
       )
     )
     if (!error) return
-    // Not at this place: the next one. Anything else is Orca's own answer.
-    if (error.code === 'ENOENT') continue
+    // Not at this place (or not a program there): the next one. Anything else is Orca's own answer.
+    if (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'ENOTDIR') continue
     last = error.message
     break
   }
