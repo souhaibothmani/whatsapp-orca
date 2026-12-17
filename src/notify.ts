@@ -314,10 +314,27 @@ export function cliError(stdout: string, stderr: string): string | null {
 }
 
 /**
- * Opens a web address in Orca's own browser, through Orca's command line (`orca open-url`): a
- * plugin has no host call for it. Fails (with why) when the command is not installed or refuses.
+ * The focused workspace as Orca's command line names it (`--worktree`), from `workspace.readContext`
+ * (the `workspace:read` capability); undefined when none is focused or this Orca cannot tell.
  */
-export async function openInOrca(url: string, paths?: string[]): Promise<void> {
+export async function focusedWorktree(readContext: () => Promise<unknown>): Promise<string | undefined> {
+  try {
+    const id = ((await readContext()) as { workspaceId?: unknown } | null)?.workspaceId
+    if (typeof id !== 'string' || !id || id.length > 4000 || id.startsWith('-') || /[\0\n]/.test(id)) return undefined
+    // As Orca maps a plugin's workspace id: an `identity:` id is a selector, any other goes after `id:`.
+    return id.startsWith('identity:') ? id : `id:${id}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Opens a web address in Orca's own browser, through Orca's command line (`orca open-url`): a
+ * plugin has no host call for it. Newer Orcas need the workspace to open it in (`worktree`, see
+ * focusedWorktree); a terminal gives its own, a plugin does not. Fails (with why) when the command
+ * is not installed or refuses.
+ */
+export async function openInOrca(url: string, paths?: string[], worktree?: string): Promise<void> {
   if (!/^https?:\/\/\S+$/i.test(url) || url.length > 8000) throw new Error('Not a web address.')
   const { execFile } = await import('node:child_process')
   const proc = (globalThis as { process?: { env: Record<string, string | undefined>; execPath?: string; platform?: string } }).process
@@ -327,15 +344,22 @@ export async function openInOrca(url: string, paths?: string[]): Promise<void> {
   const env = Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith('ORCA_')))
   const options = { timeout: 6_000, env } as { timeout: number }
   let last = 'Orca’s command line is not installed (Orca: Settings, Install the orca command)'
-  for (const bin of paths ?? orcaCliPaths(all.HOME, proc?.execPath, proc?.platform)) {
-    const error = await new Promise<{ code: unknown; message: string } | null>((done) =>
-      execFile(bin, ['open-url', '--url', url, '--json'], options, (err, stdout, stderr) =>
+  const run = (bin: string, where: string[]) =>
+    new Promise<{ code: unknown; message: string } | null>((done) =>
+      execFile(bin, ['open-url', '--url', url, ...where, '--json'], options, (err, stdout, stderr) =>
         done(err ? { code: (err as { code?: unknown }).code, message: (err as { killed?: boolean }).killed ? 'Orca took too long' : (cliError(String(stdout ?? ''), String(stderr ?? '')) ?? 'Orca did not open it') } : null)
       )
     )
+  for (const bin of paths ?? orcaCliPaths(all.HOME, proc?.execPath, proc?.platform)) {
+    let error = await run(bin, worktree ? ['--worktree', worktree] : [])
     if (!error) return
     // Not at this place (or not a program there): the next one. Anything else is Orca's own answer.
     if (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'ENOTDIR') continue
+    // A workspace this Orca does not know (one on a paired server): once more without it, as older
+    // Orcas take; Orca's first reason if that fails too.
+    if (worktree && error.message !== 'Orca took too long' && (await run(bin, [])) === null) return
+    // A newer Orca with no workspace open: it asks for one in words nobody can act on.
+    if (!worktree && /expected string, received undefined/i.test(error.message)) error = { ...error, message: 'Open a workspace in Orca, then try again' }
     last = error.message
     break
   }

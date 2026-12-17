@@ -10,7 +10,7 @@ import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
 import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, userPart } from './convert.ts'
 import { BURST_MAX, BURST_MS, createBadge, noteFor, quietReason, unreadChats } from './notes.ts'
-import { createNotifier, openInOrca } from './notify.ts'
+import { createNotifier, focusedWorktree, openInOrca } from './notify.ts'
 import type { Notifier, NotifierOptions } from './notify.ts'
 import type { Account, ChatRow, LinkUpdate, Msg, Names, QrMatrix, SearchHit } from './protocol.ts'
 import { keepVersionIn, Session } from './session.ts'
@@ -542,7 +542,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** A web link in Orca's own browser (the panel asked the person where to open it). */
   orca.panels.handle('link.orca', async ({ url }) => {
-    await openInOrca(String(url ?? ''))
+    await openInOrca(String(url ?? ''), undefined, await focusedWorktree(() => orca.host.call('workspace.readContext')))
     return { ok: true as const }
   })
 
