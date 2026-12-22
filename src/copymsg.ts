@@ -190,3 +190,59 @@ export async function copyMessage(msg: Msg, who: CopyWho, deps: CopyDeps): Promi
   const copied = files.length && done.files ? files.length : 0
   return { files: copied, textOnly: !!msg.media && !copied, reason: copied ? null : reason }
 }
+
+/** The time spans "Copy messages" offers on a chat row, in hours. */
+export const COPY_SPANS = [3, 24, 72, 168]
+
+/** "3 hours", "1 day", "7 days". */
+export function spanLabel(hours: number): string {
+  if (hours % 24) return `${hours} hour${hours === 1 ? '' : 's'}`
+  const d = hours / 24
+  return `${d} day${d === 1 ? '' : 's'}`
+}
+
+/**
+ * A chat's messages of a time span as one text, oldest first:
+ *   Family: WhatsApp messages of the last 1 day
+ *
+ *   Fri 5 Dec 2026, 19:40 · Robin Vale
+ *   <text or caption>
+ *   [voice message 0:12]
+ * Each message as "Copy message" writes it, without the chat's name on every one.
+ */
+export function copyChatText(chat: string, hours: number, rows: { msg: Msg; sender: string }[]): string {
+  const blocks = rows.map(({ msg, sender }) => {
+    const lines = [`${copyDate(new Date(msg.t * 1000))} · ${sender}`]
+    const text = msg.text.trim()
+    if (text) lines.push(text)
+    const media = mediaLine(msg)
+    if (media) lines.push(media)
+    if (msg.transcript?.trim()) lines.push(`Transcript: ${msg.transcript.trim()}`)
+    return lines.join('\n')
+  })
+  return [`${chat}: WhatsApp messages of the last ${spanLabel(hours)}`, ...blocks].join('\n\n')
+}
+
+/** "@15550000002" in a text as "@Robin Vale", for the mentions whose digits are known (as the panel shows them). */
+export function namedText(text: string, names: Map<string, string>): string {
+  return text.replace(/@(\d{5,20})/g, (all, d: string) => {
+    const name = names.get(d)
+    return name ? `@${name}` : all
+  })
+}
+
+/**
+ * The items of a time span (`t` at or after `since`, seconds), and the time of the oldest item
+ * of all when it is inside the span (the history kept starts there); null otherwise.
+ */
+export function spanOf<T>(items: T[], timeOf: (x: T) => number, since: number): { inside: T[]; oldest: number | null } {
+  let oldest: number | null = null
+  const inside: T[] = []
+  for (const x of items) {
+    const t = timeOf(x)
+    if (!t) continue
+    if (oldest === null || t < oldest) oldest = t
+    if (t >= since) inside.push(x)
+  }
+  return { inside, oldest: oldest !== null && oldest > since ? oldest : null }
+}

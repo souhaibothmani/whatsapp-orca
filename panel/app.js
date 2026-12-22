@@ -308,6 +308,8 @@ const S = {
   newChat: null,
   forward: null,
   toast: null,
+  /** The chat row whose "Copy messages" spans are shown, else null. */
+  copyFor: null,
   /** Emoji used, { emoji: { n, at } }: the most used five head the picker. */
   emojiUsage: {},
   /** The box has text (the send button shows instead of the microphone). */
@@ -816,12 +818,76 @@ function homeScreen() {
   return page(h('div', {}, head, banner), [newChat, tools, body])
 }
 
+/** "Copy messages" on a chat row: the time spans, in hours, and how each is named. */
+const COPY_SPANS = [
+  [3, '3h'],
+  [24, '1d'],
+  [72, '3d'],
+  [168, '7d']
+]
+
+/** A chat's row: the chat button, and on hover a copy button that offers the time spans. */
 function chatItem(c) {
+  const picking = S.copyFor === c.id
+  return h(
+    'div',
+    { class: `chat-row${picking ? ' picking' : ''}`, key: `c-${c.id}`, 'data-chat': c.id },
+    chatButton(c),
+    picking
+      ? h(
+          'div',
+          { class: 'copy-spans', role: 'group', 'aria-label': `Copy messages of ${c.name}`, onclick: (e) => e.stopPropagation() },
+          h('span', { class: 'copy-label' }, 'Copy messages:'),
+          COPY_SPANS.map(([hours, label]) => h('button', { class: 'chip', 'aria-label': `Copy the messages of the last ${label}`, onclick: () => void copyChat(c, hours) }, label))
+        )
+      : h(
+          'button',
+          {
+            class: 'icon-btn chat-copy',
+            'aria-label': `Copy messages of ${c.name}`,
+            tip: 'Copy messages',
+            onclick: (e) => {
+              e.stopPropagation()
+              S.copyFor = c.id
+              render()
+              // From the keyboard the focus goes on with it: to the first span.
+              root.querySelector('.chat-row.picking .chip')?.focus()
+            }
+          },
+          icon('copy')
+        )
+  )
+}
+
+/** Closes the time spans; the focus goes back to that row's copy button. */
+function closeCopySpans() {
+  const id = S.copyFor
+  S.copyFor = null
+  render()
+  const row = [...root.querySelectorAll('.chat-row')].find((r) => r.dataset.chat === id)
+  row?.querySelector('.chat-copy')?.focus()
+}
+
+/** A chat's messages of the last `hours`, as one text on the computer's clipboard: the worker copies it. */
+async function copyChat(c, hours) {
+  closeCopySpans()
+  const label = COPY_SPANS.find(([h]) => h === hours)?.[1] ?? `${hours}h`
+  try {
+    const r = await request('chat.copy', { acct: S.nav.acct, chat: c.id, hours })
+    if (!r.count) toast(`No messages in the last ${label}`)
+    else
+      toast(`Copied ${r.count} message${r.count === 1 ? '' : 's'} of the last ${label}${r.oldest ? ` (the oldest here is from ${listTime(r.oldest)})` : ''}`)
+  } catch (e) {
+    toast(`Copy failed: ${e?.message || e}`)
+  }
+}
+
+function chatButton(c) {
   const last = c.last
   const who = last && c.group && !last.fromMe && last.from ? `${N(last.from).replace(/^\+\d+ ~ /, '~ ')}: ` : last?.fromMe ? 'You: ' : ''
   return h(
     'button',
-    { class: `chat-item${c.unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openChat(c.id) },
+    { class: `chat-item${c.unread ? ' unread' : ''}`, onclick: () => openChat(c.id) },
     avatar(c.id, c.name),
     h(
       'span',
@@ -3162,6 +3228,7 @@ document.addEventListener('keydown', (e) => {
     if (S.forward) return (S.forward = null), render()
     if (S.confirm) return (S.confirm = null), render()
     if (S.emojiFor) return (S.emojiFor = null), render()
+    if (S.copyFor) return closeCopySpans()
     if (S.nav.screen === 'search' && e.target.dataset?.k !== 'search-q') return closeSearch()
   }
 })
@@ -3182,8 +3249,9 @@ document.documentElement.addEventListener('pointerenter', () => {
 document.documentElement.addEventListener('pointerleave', () => clearTimeout(hoverTimer))
 
 document.addEventListener('click', () => {
-  if (S.menu || S.emojiFor) {
+  if (S.menu || S.emojiFor || S.copyFor) {
     S.menu = false
+    S.copyFor = null
     S.emojiFor = null
     S.renaming = null
     render()

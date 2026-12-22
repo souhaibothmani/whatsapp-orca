@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import QRCode from 'qrcode'
-import { FORWARDABLE, emojiIn, isEmoji, isViewOnce, userPart } from './convert.ts'
+import { FORWARDABLE, emojiIn, isEmoji, isShown, isViewOnce, num, toMsg, userPart } from './convert.ts'
 import { BURST_MAX, BURST_MS, createBadge, noteFor, quietReason, unreadChats } from './notes.ts'
 import { createNotifier, focusedWorktree, openInOrca } from './notify.ts'
 import type { Notifier, NotifierOptions } from './notify.ts'
@@ -18,7 +18,7 @@ import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
 import { AvatarDisk, MediaDisk } from './cache.ts'
 import { clearCopies, copyToClipboard } from './clip.ts'
-import { copyMessage } from './copymsg.ts'
+import { COPY_SPANS, copyChatText, copyMessage, namedText, spanOf } from './copymsg.ts'
 import { isSilent, parseWav, record } from './voice.ts'
 import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
@@ -739,12 +739,54 @@ export default function activate(orca: OrcaWorkerApi): void {
       chat: nameOf(s, chat),
       group: chat.endsWith('@g.us')
     }
-    return copyMessage({ ...msg, viewOnce: msg.viewOnce || isViewOnce(m.message) }, who, {
+    return copyMessage({ ...msg, text: namedText(msg.text, mentionNames(s, m, msg)), viewOnce: msg.viewOnce || isViewOnce(m.message) }, who, {
       media: () => mediaOf(s, chat, id),
       copy: (text, files, options) => copyToClipboard(text, files, join(dataRoot(), 'copies'), options),
       log
     })
   })
+
+  orca.panels.handle('chat.copy', async ({ acct, chat, hours }) => {
+    const s = session(acct)
+    if (!isJid(chat) || !COPY_SPANS.includes(hours)) bad('chat and a time span are required')
+    chat = s.store.canon(chat)
+    const since = Math.floor(Date.now() / 1000) - hours * 3600
+    // Read only: the chat is not kept in memory for this.
+    const span = spanOf((await s.store.peek(chat)).filter(isShown), (m) => num(m.messageTimestamp), since)
+    // Only the span is turned into messages (a big chat keeps a thousand).
+    const rows = span.inside
+      .map((m) => ({ m, msg: s.msg(chat, m) }))
+      .filter(({ msg }) => msg.kind !== 'system' && msg.kind !== 'deleted')
+      .sort((a, b) => a.msg.t - b.msg.t)
+      .map(({ m, msg }) => {
+        const known = msg.fromMe ? 'You' : msg.from ? nameOf(s, msg.from) : 'Unknown'
+        return {
+          msg: { ...msg, text: namedText(msg.text, mentionNames(s, m, msg)) },
+          // A sender with no name here: the name they set on their phone, as WhatsApp shows it.
+          sender: !msg.fromMe && known === 'Unknown' && msg.pushName ? `~ ${msg.pushName}` : known
+        }
+      })
+    if (rows.length) await copyToClipboard(copyChatText(nameOf(s, chat), hours, rows), [], join(dataRoot(), 'copies'))
+    return { count: rows.length, oldest: span.oldest }
+  })
+
+  /**
+   * The names of a message's mentions by the digits its text uses: the phone number, and the LID
+   * when it was mentioned by LID (the text keeps those digits; the mention moves to the number).
+   */
+  function mentionNames(s: Session, m: WAMessage, msg: Msg): Map<string, string> {
+    const names = new Map<string, string>()
+    if (!msg.mentions.length) return names
+    const raw = toMsg(m, s.me, (j) => j).mentions
+    msg.mentions.forEach((j, i) => {
+      const name = nameOf(s, j)
+      // No name known: the digits stay, so two such people do not look the same.
+      if (name === 'Unknown') return
+      names.set(userPart(j), name)
+      if (raw[i]) names.set(userPart(raw[i]), name)
+    })
+    return names
+  }
 
   orca.panels.handle('chat.read', async ({ acct, chat }) => {
     const s = session(acct)

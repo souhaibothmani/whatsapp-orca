@@ -19,6 +19,10 @@ here. The phone stays the main device.
    **To read**: the bookmark in a chat's header puts it in a "To read" section on top of the list
    (to read later) and marks it unread on WhatsApp, as the phone's "Mark as unread". Opening the chat
    takes it out; so does the bookmark on its row. The list is kept by this plugin, not by WhatsApp.
+   **Copy messages**: hover a chat's row, click the copy icon, then **3h**, **1d**, **3d** or **7d**:
+   that chat's messages of the time chosen go on the clipboard as one text, oldest first (date,
+   sender, text, a line for each photo, voice message or file, and transcripts). Only text: no files.
+   Only the messages this computer has: when its history of the chat starts later, the note says how old the oldest one is.
 3. **Chat**: messages as bubbles, with WhatsApp's formatting (`*bold*`, `_italic_`, `~strike~`,
    ``` `code` ```, quotes), links, mentions, replies, forwarded marks, reactions, edits, deleted
    messages, ticks (sent, delivered, read), polls, locations, contacts and group events.

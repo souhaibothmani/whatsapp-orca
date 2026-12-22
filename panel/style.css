@@ -595,6 +595,14 @@ svg {
   color: var(--wa);
 }
 
+/* A chat's row: its button, and the copy button over its right end on hover. */
+.chat-row {
+  position: relative;
+  /* Rows off screen are not laid out or painted; 56px is a row's real height, so the scroll does not move. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
 .chat-item {
   display: flex;
   align-items: center;
@@ -602,9 +610,64 @@ svg {
   width: 100%;
   padding: 8px 12px;
   text-align: left;
-  /* Rows off screen are not laid out or painted; 56px is a row's real height, so the scroll does not move. */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
+}
+
+.chat-row:hover .chat-item,
+.chat-row.picking .chat-item {
+  background: var(--hover);
+}
+
+/* A fade over the row's right end, so the time and badges do not show through the buttons on it.
+   It takes no clicks: only the copy icon (and the spans) do. */
+.chat-row:hover::after,
+.chat-row:has(.chat-copy:focus-visible, .copy-spans :focus)::after,
+.chat-row.picking::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 110px;
+  background: linear-gradient(to right, transparent, var(--hover) 30px);
+  pointer-events: none;
+}
+
+.chat-row.picking::after {
+  width: 270px;
+}
+
+.chat-row .chat-copy,
+.copy-spans {
+  position: absolute;
+  z-index: 1;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.chat-copy {
+  opacity: 0;
+}
+
+.chat-row:hover .chat-copy,
+.chat-copy:focus-visible {
+  opacity: 1;
+}
+
+.copy-spans {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.copy-label {
+  color: var(--muted);
+  font-size: calc(12px * var(--text, 1.15));
+  margin-right: 2px;
+}
+
+.copy-spans .chip:hover {
+  color: var(--wa);
 }
 
 /* The end of the rows drawn: near the screen, more rows are drawn. */
@@ -2063,12 +2126,13 @@ body.dragging .drop-zone {
   background: var(--hover);
 }
 
-.to-read-row .chat-item {
+.to-read-row .chat-row {
   flex: 1;
   min-width: 0;
 }
 
-.to-read-row .chat-item:hover {
+.to-read-row .chat-item:hover,
+.to-read-row .chat-row:hover .chat-item {
   background: none;
 }
 

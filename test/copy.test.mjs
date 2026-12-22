@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { copyDate, copyFileName, copyMessage, copyText, extOf, mediaLine } from '../src/copymsg.ts'
+import { copyChatText, copyDate, copyFileName, copyMessage, copyText, extOf, mediaLine, namedText, spanLabel, spanOf } from '../src/copymsg.ts'
 
 // Local times: the test reads the same in any time zone. All names and numbers are invented.
 const AT = new Date(2026, 11, 5, 19, 40)
@@ -112,4 +112,29 @@ test('message.copy: text only, and why', async () => {
 test('message.copy: no clipboard at all is an error', async () => {
   const d = deps({ copy: async () => { throw Object.assign(new Error('No clipboard here.'), { code: 'unavailable' }) } })
   await assert.rejects(copyMessage(msg({ text: 'hi' }), inGroup, d), /No clipboard here/)
+})
+
+test('copy messages of a chat: one text, oldest first, the span named, no chat name on each', () => {
+  assert.deepEqual([3, 24, 72, 168].map(spanLabel), ['3 hours', '1 day', '3 days', '7 days'])
+  const later = T + 3600
+  assert.equal(
+    copyChatText('Family', 24, [
+      { msg: msg({ text: 'Dinner at eight?' }), sender: 'Robin Vale' },
+      { msg: msg({ id: 'm2', fromMe: true, t: later, kind: 'voice', media: media({ mime: 'audio/ogg', seconds: 5 }), transcript: 'Yes.' }), sender: 'You' }
+    ]),
+    'Family: WhatsApp messages of the last 1 day\n\nSat 5 Dec 2026, 19:40 · Robin Vale\nDinner at eight?\n\nSat 5 Dec 2026, 20:40 · You\n[voice message 0:05]\nTranscript: Yes.'
+  )
+})
+
+test('mentions by name: the phone number and the LID digits; unknown digits stay', () => {
+  const names = new Map([['15550000002', 'Robin Vale'], ['123456789012345', 'Robin Vale']])
+  assert.equal(namedText('@15550000002 and @123456789012345, see @15550009999', names), '@Robin Vale and @Robin Vale, see @15550009999')
+})
+
+test('a time span: the items in it, and the oldest kept only when the history starts inside it', () => {
+  const at = (t) => ({ t })
+  const time = (x) => x.t
+  assert.deepEqual(spanOf([at(100), at(200), at(300)], time, 150), { inside: [at(200), at(300)], oldest: null })
+  assert.deepEqual(spanOf([at(0), at(200), at(300)], time, 150), { inside: [at(200), at(300)], oldest: 200 }, 'no time: left out')
+  assert.deepEqual(spanOf([], time, 150), { inside: [], oldest: null })
 })
