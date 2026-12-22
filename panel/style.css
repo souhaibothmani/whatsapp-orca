@@ -633,7 +633,7 @@ svg {
 }
 
 .chat-row.picking::after {
-  width: 270px;
+  width: 300px;
 }
 
 .chat-row .chat-copy,
@@ -668,6 +668,10 @@ svg {
 
 .copy-spans .chip:hover {
   color: var(--wa);
+}
+
+.copy-spans .copy-files {
+  margin-left: 4px;
 }
 
 /* The end of the rows drawn: near the screen, more rows are drawn. */

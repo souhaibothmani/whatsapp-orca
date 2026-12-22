@@ -18,7 +18,7 @@ import type { SessionHooks } from './session.ts'
 import { Transcriber } from './stt.ts'
 import { AvatarDisk, MediaDisk } from './cache.ts'
 import { clearCopies, copyToClipboard } from './clip.ts'
-import { COPY_SPANS, copyChatText, copyMessage, namedText, spanOf } from './copymsg.ts'
+import { COPY_MAX, COPY_SPANS, chatTextFileName, copyChatText, copyFileName, copyMessage, namedText, spanOf, uniqueNames } from './copymsg.ts'
 import { isSilent, parseWav, record } from './voice.ts'
 import type { Recording } from './voice.ts'
 import { dataRoot, newKey } from './vault.ts'
@@ -746,7 +746,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('chat.copy', async ({ acct, chat, hours }) => {
+  /** "Copy messages" with files: the downloads end this long after the ask (the panel waits 120 s). */
+  const CHAT_COPY_MS = 75_000
+  /** ...and the files of one copy stay under this size together. */
+  const CHAT_COPY_MAX = 300 * 1024 * 1024
+  /** Files downloaded at the same time. */
+  const CHAT_COPY_PARALLEL = 3
+
+  orca.panels.handle('chat.copy', async ({ acct, chat, hours, files: withFiles }) => {
+    const until = Date.now() + CHAT_COPY_MS
     const s = session(acct)
     if (!isJid(chat) || !COPY_SPANS.includes(hours)) bad('chat and a time span are required')
     chat = s.store.canon(chat)
@@ -766,8 +774,82 @@ export default function activate(orca: OrcaWorkerApi): void {
           sender: !msg.fromMe && known === 'Unknown' && msg.pushName ? `~ ${msg.pushName}` : known
         }
       })
-    if (rows.length) await copyToClipboard(copyChatText(nameOf(s, chat), hours, rows), [], join(dataRoot(), 'copies'))
-    return { count: rows.length, oldest: span.oldest }
+    const empty = { count: 0, oldest: span.oldest, files: 0, left: 0, reason: null }
+    if (!rows.length) return empty
+    const name = nameOf(s, chat)
+    // The messages with a file to copy: a sticker is not one, a "view once" file opens only on the
+    // phone. Files go on the clipboard on macOS only: elsewhere the text alone, with nothing left out.
+    const wanted = withFiles === false || process.platform !== 'darwin' ? [] : rows.filter(({ msg }) => msg.media && !msg.viewOnce && msg.kind !== 'sticker')
+    let reason: string | null = null
+    const got = new Map<(typeof rows)[number], { name: string; data: Uint8Array }>()
+    // The files this copy loads stay out of the memory cache (on disk they stay): else a copy of
+    // 300 MB keeps them all in memory, as each was used in the last seconds.
+    const cached = new Set(media.keys())
+    const uncache = (id: string) => {
+      const k = `${s.id}/${chat}/${id}`
+      if (!cached.has(k)) dropMedia(k)
+    }
+    if (wanted.length) {
+      // Bytes taken by the files copied and the ones downloading (their size as WhatsApp gives it).
+      let bytes = 0
+      let next = 0
+      const why = new Set<string>()
+      const one = async (row: (typeof rows)[number]) => {
+        const info = row.msg.media!
+        if (info.size > COPY_MAX) return void why.add('a file is over 100 MB')
+        if (bytes + info.size > CHAT_COPY_MAX) return void why.add('the files are over 300 MB together')
+        bytes += info.size
+        let timer: NodeJS.Timeout | undefined
+        const loading = mediaOf(s, chat, row.msg.id)
+        try {
+          const file = await Promise.race([
+            loading,
+            new Promise<never>((_, no) => (timer = setTimeout(() => no(Object.assign(new Error('slow'), { slow: true })), Math.max(0, until - Date.now()))))
+          ])
+          bytes += file.buf.length - info.size
+          if (file.buf.length > COPY_MAX) why.add('a file is over 100 MB')
+          else if (bytes > CHAT_COPY_MAX) why.add('the files are over 300 MB together')
+          else got.set(row, { name: copyFileName(row.msg, name, info.mime || file.mime), data: file.buf })
+          if (!got.has(row)) bytes -= file.buf.length
+          uncache(row.msg.id)
+        } catch (e) {
+          bytes -= info.size
+          // A download past the time ends later: out of the memory cache then.
+          loading.then(() => uncache(row.msg.id)).catch(() => undefined)
+          log(`copy: file not loaded: ${(e as Error).message}`)
+          why.add((e as { slow?: boolean }).slow ? 'the downloads took too long' : 'a file could not be downloaded')
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(CHAT_COPY_PARALLEL, wanted.length) }, async () => {
+          while (next < wanted.length && Date.now() < until) await one(wanted[next++])
+          if (next < wanted.length) why.add('the downloads took too long')
+        })
+      )
+      reason = [...why].join('; ') || null
+    }
+    // In the order of the messages, with the names the clipboard gives them (the text file goes first).
+    const textFile = chatTextFileName(name, hours)
+    const kept = rows.filter((r) => got.has(r))
+    const names = uniqueNames(kept.map((r) => got.get(r)!.name), [textFile])
+    const files = kept.map((r, i) => ({ name: names[i], data: got.get(r)!.data }))
+    const text = copyChatText(
+      name,
+      hours,
+      rows.map((r) => (got.has(r) ? { ...r, file: names[kept.indexOf(r)] } : r))
+    )
+    const dir = join(dataRoot(), 'copies')
+    const done = await copyToClipboard(text, files, dir, { textFile })
+    if (files.length && !done.files) {
+      reason = 'the files did not go on the clipboard'
+      // The text went alone: again, without the names of files that are not with it.
+      // When even that fails, the first copy's text stays: the answer is still the first one.
+      await copyToClipboard(copyChatText(name, hours, rows), [], dir).catch((e) => log(`copy: text again failed: ${(e as Error).message}`))
+    }
+    const copied = files.length && done.files ? files.length : 0
+    return { count: rows.length, oldest: span.oldest, files: copied, left: wanted.length - copied, reason: wanted.length > copied ? reason : null }
   })
 
   /**

@@ -141,7 +141,10 @@ const handlers = {
   'message.edit': () => ({ ok: true }),
   // As the worker: the photo goes with its file, the voice message is "too large", the rest is text.
   'message.copy': ({ id }) => (id === 'g4' ? { files: 1, textOnly: false, reason: null } : id === 'g5' ? { files: 0, textOnly: true, reason: 'the file is over 100 MB' } : { files: 0, textOnly: false, reason: null }),
-  'chat.copy': ({ hours }) => (hours === 3 ? { count: 0, oldest: null } : { count: 12, oldest: hours === 168 ? Math.floor(Date.now() / 1000) - 4 * 86400 : null }),
+  'chat.copy': ({ hours, files }) =>
+    hours === 3
+      ? { count: 0, oldest: null, files: 0, left: 0, reason: null }
+      : { count: 12, oldest: hours === 168 ? Math.floor(Date.now() / 1000) - 4 * 86400 : null, files: files === false ? 0 : 3, left: files === false ? 0 : hours === 168 ? 1 : 0, reason: files !== false && hours === 168 ? 'the downloads took too long' : null },
   'chat.read': ({ chat }) => {
     if (toReadSet.delete(chat)) emit('chats.changed', { acct: 'a1' })
     unreadNow.delete(chat)

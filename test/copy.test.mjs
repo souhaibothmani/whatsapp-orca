@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { copyChatText, copyDate, copyFileName, copyMessage, copyText, extOf, mediaLine, namedText, spanLabel, spanOf } from '../src/copymsg.ts'
+import { chatTextFileName, copyChatText, copyDate, copyFileName, copyMessage, copyText, extOf, mediaLine, namedText, spanLabel, spanOf, uniqueNames } from '../src/copymsg.ts'
 
 // Local times: the test reads the same in any time zone. All names and numbers are invented.
 const AT = new Date(2026, 11, 5, 19, 40)
@@ -124,6 +124,31 @@ test('copy messages of a chat: one text, oldest first, the span named, no chat n
     ]),
     'Family: WhatsApp messages of the last 1 day\n\nSat 5 Dec 2026, 19:40 · Robin Vale\nDinner at eight?\n\nSat 5 Dec 2026, 20:40 · You\n[voice message 0:05]\nTranscript: Yes.'
   )
+})
+
+test('copy messages with files: each file named in the text, names as the clipboard writes them', () => {
+  assert.equal(
+    copyChatText('Family', 3, [{ msg: msg({ text: 'Look', kind: 'image', media: media({ mime: 'image/jpeg' }) }), sender: 'Robin Vale', file: 'Family 2026-12-05 19.40.jpg' }]),
+    'Family: WhatsApp messages of the last 3 hours\n\nSat 5 Dec 2026, 19:40 · Robin Vale\nLook\n[photo]\nFile: Family 2026-12-05 19.40.jpg'
+  )
+  assert.equal(chatTextFileName('Family', 24), 'Family WhatsApp last 1 day.txt')
+  assert.deepEqual(
+    uniqueNames(['Fam 19.40.jpg', 'fam 19.40.JPG', 'Fam 19.40.jpg', 'a/b.pdf', 'Fam WhatsApp last 1 day.txt'], ['Fam WhatsApp last 1 day.txt']),
+    ['Fam 19.40.jpg', 'fam 19.40 2.JPG', 'Fam 19.40 3.jpg', 'a_b.pdf', 'Fam WhatsApp last 1 day 2.txt']
+  )
+})
+
+test('unique names near the 200 bytes: the number fits, so the clipboard writes the same name', async () => {
+  const { safeName } = await import('../src/clip.ts')
+  for (const long of ['é'.repeat(97) + 'a.pdf', 'a'.repeat(195) + '.pdf']) {
+    const names = uniqueNames([long, long, long])
+    assert.equal(new Set(names.map((n) => n.toLowerCase())).size, 3)
+    for (const n of names) {
+      assert.equal(safeName(n), n)
+      assert.ok(new TextEncoder().encode(n).length <= 200)
+      assert.ok(n.endsWith('.pdf'))
+    }
+  }
 })
 
 test('mentions by name: the phone number and the LID digits; unknown digits stay', () => {

@@ -21,7 +21,11 @@ here. The phone stays the main device.
    takes it out; so does the bookmark on its row. The list is kept by this plugin, not by WhatsApp.
    **Copy messages**: hover a chat's row, click the copy icon, then **3h**, **1d**, **3d** or **7d**:
    that chat's messages of the time chosen go on the clipboard as one text, oldest first (date,
-   sender, text, a line for each photo, voice message or file, and transcripts). Only text: no files.
+   sender, text, a line for each photo, voice message or file, and transcripts). With **+ files**
+   on (the default, on macOS) the photos, videos, voice messages and documents go too, with the
+   text as a .txt file and each file named in it: pasted in Orca, Finder, Mail or a chat they come
+   as files; a plain text field then gets only the file names, so turn **+ files** off for text only.
+   Stickers and "view once" files stay out; the downloads stop after 75 seconds and at 300 MB.
    Only the messages this computer has: when its history of the chat starts later, the note says how old the oldest one is.
 3. **Chat**: messages as bubbles, with WhatsApp's formatting (`*bold*`, `_italic_`, `~strike~`,
    ``` `code` ```, quotes), links, mentions, replies, forwarded marks, reactions, edits, deleted

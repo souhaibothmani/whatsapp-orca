@@ -153,11 +153,16 @@ declare module 'orca' {
      */
     'message.copy': { input: { acct: string; chat: string; id: string }; output: { files: number; textOnly: boolean; reason: string | null } }
     /**
-     * Copies a chat's messages of the last `hours` (3, 24, 72 or 168) to the clipboard as one text,
-     * oldest first: the ones kept on this computer. `count`: messages copied; `oldest`: the time of
-     * the oldest message kept for the chat, when it is inside the span (older ones are not here).
+     * Copies a chat's messages of the last `hours` (3, 24, 72 or 168) to the clipboard, oldest first:
+     * the ones kept on this computer. As one text, and on macOS (unless `files` is false) with their
+     * files, the text then as a .txt. `count`: messages copied; `oldest`: the time of the oldest
+     * message kept for the chat, when it is inside the span (older ones are not here); `files`: files
+     * copied; `left`: files not copied, and `reason` why.
      */
-    'chat.copy': { input: { acct: string; chat: string; hours: number }; output: { count: number; oldest: number | null } }
+    'chat.copy': {
+      input: { acct: string; chat: string; hours: number; files?: boolean }
+      output: { count: number; oldest: number | null; files: number; left: number; reason: string | null }
+    }
     'chat.read': { input: { acct: string; chat: string }; output: { ok: true } }
     /** Puts a chat in "To read" (and marks it unread on WhatsApp), or takes it out (WhatsApp unchanged). */
     'chat.toRead': { input: { acct: string; chat: string; on: boolean }; output: { ok: true; phone: boolean } }

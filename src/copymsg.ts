@@ -1,6 +1,7 @@
 // "Copy message": one message as text (who, where, when, what) and its file, on the clipboard.
 // The text and the file name are pure functions; copyMessage gets the file and the clipboard from
 // the worker, so a test can stand in for both.
+import { safeName } from './clip.ts'
 import type { Msg } from './protocol.ts'
 
 /** Past this, the file is not copied (the text is). The same cap as the panel's save. */
@@ -210,17 +211,49 @@ export function spanLabel(hours: number): string {
  *   [voice message 0:12]
  * Each message as "Copy message" writes it, without the chat's name on every one.
  */
-export function copyChatText(chat: string, hours: number, rows: { msg: Msg; sender: string }[]): string {
-  const blocks = rows.map(({ msg, sender }) => {
+export function copyChatText(chat: string, hours: number, rows: { msg: Msg; sender: string; file?: string }[]): string {
+  const blocks = rows.map(({ msg, sender, file }) => {
     const lines = [`${copyDate(new Date(msg.t * 1000))} · ${sender}`]
     const text = msg.text.trim()
     if (text) lines.push(text)
     const media = mediaLine(msg)
     if (media) lines.push(media)
+    if (file) lines.push(`File: ${file}`)
     if (msg.transcript?.trim()) lines.push(`Transcript: ${msg.transcript.trim()}`)
     return lines.join('\n')
   })
   return [`${chat}: WhatsApp messages of the last ${spanLabel(hours)}`, ...blocks].join('\n\n')
+}
+
+/** The text of "Copy messages" as a file beside the chat's files: "<chat> WhatsApp last 1 day.txt". */
+export function chatTextFileName(chat: string, hours: number): string {
+  return `${chat.trim().slice(0, 120) || 'WhatsApp'} WhatsApp last ${spanLabel(hours)}.txt`
+}
+
+/**
+ * The names the clipboard gives these files, as copyToClipboard writes them (safeName, then " 2",
+ * " 3" before the extension for a name already used, in any case). `taken`: names that go first.
+ * The text names each file the same way, so a name in it is the name of a file pasted with it.
+ */
+export function uniqueNames(names: string[], taken: string[] = []): string[] {
+  const used = new Set(taken.map((n) => safeName(n).toLowerCase()))
+  return names.map((n) => {
+    const base = safeName(n)
+    const ext = /\.[^.\s]{1,10}$/.exec(base)?.[0] ?? ''
+    let name = base
+    for (let i = 2; used.has(name.toLowerCase()); i++) {
+      // The number fits in safeName's 200 bytes, so the clipboard keeps the name as it is: whole
+      // letters off the end of the stem until it does.
+      let stem = Array.from(base.slice(0, base.length - ext.length))
+      name = `${stem.join('')} ${i}${ext}`
+      while (stem.length && safeName(name) !== name) {
+        stem = stem.slice(0, -1)
+        name = `${stem.join('')} ${i}${ext}`
+      }
+    }
+    used.add(name.toLowerCase())
+    return name
+  })
 }
 
 /** "@15550000002" in a text as "@Robin Vale", for the mentions whose digits are known (as the panel shows them). */

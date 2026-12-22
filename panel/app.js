@@ -826,6 +826,19 @@ const COPY_SPANS = [
   [168, '7d']
 ]
 
+/** "Copy messages" copies the files too (a choice kept in this panel), or only the text. */
+const COPY_FILES_KEY = 'whatsapp.copyFiles'
+let copyFiles = true
+try {
+  copyFiles = localStorage.getItem(COPY_FILES_KEY) !== 'off'
+} catch {}
+function setCopyFiles(on) {
+  copyFiles = on
+  try {
+    localStorage.setItem(COPY_FILES_KEY, on ? 'on' : 'off')
+  } catch {}
+}
+
 /** A chat's row: the chat button, and on hover a copy button that offers the time spans. */
 function chatItem(c) {
   const picking = S.copyFor === c.id
@@ -837,8 +850,22 @@ function chatItem(c) {
       ? h(
           'div',
           { class: 'copy-spans', role: 'group', 'aria-label': `Copy messages of ${c.name}`, onclick: (e) => e.stopPropagation() },
-          h('span', { class: 'copy-label' }, 'Copy messages:'),
-          COPY_SPANS.map(([hours, label]) => h('button', { class: 'chip', 'aria-label': `Copy the messages of the last ${label}`, onclick: () => void copyChat(c, hours) }, label))
+          h('span', { class: 'copy-label' }, 'Copy:'),
+          COPY_SPANS.map(([hours, label]) => h('button', { class: 'chip', 'aria-label': `Copy the messages of the last ${label}`, onclick: () => void copyChat(c, hours) }, label)),
+          h(
+            'button',
+            {
+              class: `chip copy-files${copyFiles ? ' on' : ''}`,
+              'aria-pressed': String(copyFiles),
+              tip: copyFiles ? 'Photos and files are copied too. Click: text only' : 'Text only. Click: photos and files too',
+              onclick: () => {
+                setCopyFiles(!copyFiles)
+                render()
+                root.querySelector('.chat-row.picking .copy-files')?.focus()
+              }
+            },
+            '+ files'
+          )
         )
       : h(
           'button',
@@ -869,16 +896,29 @@ function closeCopySpans() {
 }
 
 /** A chat's messages of the last `hours`, as one text on the computer's clipboard: the worker copies it. */
+let copyingChat = false
 async function copyChat(c, hours) {
   closeCopySpans()
+  // One at a time: the last one to end would win the clipboard.
+  if (copyingChat) return toast('A copy is still running')
+  copyingChat = true
   const label = COPY_SPANS.find(([h]) => h === hours)?.[1] ?? `${hours}h`
   try {
-    const r = await request('chat.copy', { acct: S.nav.acct, chat: c.id, hours })
+    // Shown until the answer: downloading the files can take a minute.
+    if (copyFiles) toast(`Copying the messages of the last ${label}…`, LONG.timeoutMs)
+    const r = await request('chat.copy', { acct: S.nav.acct, chat: c.id, hours, files: copyFiles }, LONG)
+    const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`
     if (!r.count) toast(`No messages in the last ${label}`)
     else
-      toast(`Copied ${r.count} message${r.count === 1 ? '' : 's'} of the last ${label}${r.oldest ? ` (the oldest here is from ${listTime(r.oldest)})` : ''}`)
+      toast(
+        `Copied ${n(r.count, 'message')}${r.files ? ` and ${n(r.files, 'file')}` : ''} of the last ${label}` +
+          (r.oldest ? ` (the oldest here is from ${listTime(r.oldest)})` : '') +
+          (r.left ? `. ${n(r.left, 'file')} not copied${r.reason ? `: ${r.reason}` : ''}` : '')
+      )
   } catch (e) {
     toast(`Copy failed: ${e?.message || e}`)
+  } finally {
+    copyingChat = false
   }
 }
 
@@ -2185,11 +2225,11 @@ function forwardBox() {
 }
 
 let toastTimer = null
-function toast(text) {
+function toast(text, ms = 2500) {
   S.toast = text
   render()
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => ((S.toast = null), render()), 2500)
+  toastTimer = setTimeout(() => ((S.toast = null), render()), ms)
 }
 
 function toastBox() {

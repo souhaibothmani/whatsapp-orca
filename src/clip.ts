@@ -77,7 +77,10 @@ async function run(bin: string, args: string[], input: string, ok?: string): Pro
   const { spawn } = await import('node:child_process')
   return new Promise<boolean>((done) => {
     try {
-      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'ignore'] })
+      // pbcopy reads its input in the locale's encoding, and an app opened from the Dock has no locale:
+      // then it reads UTF-8 as Mac Roman ("è" pastes as "√®"). So the locale is UTF-8 here.
+      const env = process.platform === 'darwin' ? { ...process.env, LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' } : process.env
+      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'ignore'], env })
       let out = ''
       const timer = setTimeout(() => {
         child.kill()
